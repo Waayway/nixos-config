@@ -89,6 +89,47 @@ slices append to this file.
       evaluation if set; whatever is chosen gets its own module and its own public
       site for `webmail.vanwaaijproductions.com`.
 
+## DNS (slice B2.1): the records, in `docs/hestia-mail-dns.md`
+
+That document holds the exact values, ready to copy, with the reasoning and the order to
+add them in. The checklist here is only the list of actions; check the result with
+`scripts/check-hestia-mail-dns.sh` (it needs nothing but `dig` and runs from anywhere).
+
+- [ ] **Watch out for the wildcard.** The zone already has
+      `*.vanwaaijproductions.com CNAME server.vanwaaijproductions.com`
+      (→ `46.225.24.182`, measured 2026-11-30), so `mail`, `odoo`, `webmail`, `mta-sts`
+      and `_dmarc` all resolve to the **wrong** machine today. An explicit record takes
+      the name back; nothing has to be deleted.
+- [ ] **A `mail` → `157.90.114.18`** and **A `odoo` → `157.90.114.18`**, both DNS only
+      (grey cloud). Already listed above under slice A and B1; the point here is that
+      they are **A records, not CNAMEs**, and that there is **no AAAA** (hestia has no
+      public IPv6; an AAAA would make Gmail time out).
+- [ ] **MX `@` → `10 mail.vanwaaijproductions.com`**. One MX, no backup MX.
+- [ ] **TXT `@` → the SPF record.** Which of the two forms depends on Q16: with a relay
+      the provider's `include:` has to be in it, without one it is
+      `v=spf1 ip4:157.90.114.18 -all`. The domain may publish exactly one SPF record,
+      and it has none today.
+- [ ] **TXT `mail._domainkey`** = the one line in `/var/lib/stalwart/dkim/mail.dns` on
+      hestia (410 characters; paste it whole, Cloudflare splits it). Only possible
+      **after** the first apply, because the host generates the key then.
+- [ ] **TXT `_dmarc` → `v=DMARC1; p=none; rua=mailto:thijs@vanwaaij.com; fo=1`**, and
+      then the upgrade path in `docs/hestia-mail-dns.md`: two clean weeks → `quarantine`,
+      two to four more → `reject`.
+- [ ] **TXT `vanwaaijproductions.com._report._dmarc` in the `vanwaaij.com` zone, value
+      `v=DMARC1`.** This is the easy one to miss: without it no reporter sends the
+      aggregate reports that the `p=none` period exists to collect (RFC 7489 §7.1),
+      because the `rua` address is in another domain.
+- [ ] **PTR for `157.90.114.18` → `mail.vanwaaijproductions.com`** in the Hetzner
+      console. Today it is `static.18.114.90.157.clients.your-server.de`.
+- [ ] Optional, any time: **TXT `_smtp._tls` → `v=TLSRPTv1; rua=mailto:thijs@vanwaaij.com`**.
+- [ ] **File the Hetzner port 25 request** - the text to send is at the bottom of
+      `docs/hestia-mail-dns.md`. Both machines in this zone are Hetzner
+      (`*.clients.your-server.de`), so if hestia shares that account the one-month age
+      requirement is probably already met (Q17).
+- [ ] Not now: MTA-STS and autoconfig/autodiscover both need an HTTPS host serving a
+      static file, which hestia has no module for. The smallest design for both is in
+      `docs/hestia-mail-dns.md`, "Later".
+
 ## Proposal: how hestia reaches Kanidm (needs a decision)
 
 Today `id.vanwaaij.com` resolves to the home WAN address from hestia and a
