@@ -692,6 +692,32 @@ lib.optionalAttrs hostPlatform.isLinux {
         # Delivery reports and bounces come from this domain, rather than from
         # whatever the public suffix list makes of the host name.
         report.domain = cfg.domain;
+
+        # Two things the bundled spam filter resource switches on that this host
+        # should not do. Both are database keys, so setting them here costs one
+        # more "Database key defined in local configuration" warning each and the
+        # file still wins. The VM test (tests/hestia-mail-vm.nix) is how they were
+        # found: without these two lines Stalwart logs five error-level events at
+        # every single start.
+        #
+        #  - `asn.type = "resource"` (spam-filter-2.0.5/spam-filter.toml) makes
+        #    Stalwart fetch four CSV files from cdn.jsdelivr.net at every start
+        #    and again every `asn.expires` (1 day) - 8.6 MiB measured
+        #    2026-11-30, with `asn.max-size` allowing 100 MiB each - and keep the
+        #    parsed address-to-ASN/country tables in memory, inside a 384M
+        #    MemoryHigh on a 3.8 GB node. What it buys is an ASN and country
+        #    annotation for some spam rules. Not worth a boot-time dependency on
+        #    a CDN here; `"disable"` is upstream's own off switch
+        #    (crates/common/src/config/network.rs).
+        #  - `spam-filter.pyzor.enable` defaults to true against the host
+        #    `public.pyzor.org` (crates/common/src/config/spamfilter.rs), which
+        #    sends a SHA-1 digest of the body of every incoming message to a
+        #    public third party over UDP. That is a decision about customer mail
+        #    rather than a default to inherit. One line to turn back on, and it
+        #    is in the owner's list; everything else in the spam filter stays on,
+        #    including the DNSBLs, SPF/DKIM/DMARC and the STWT rules.
+        asn.type = "disable";
+        spam-filter.pyzor.enable = false;
       }
       // lib.optionalAttrs (sendAsAny != [ ]) {
         # Who may use an envelope sender they do not own. Upstream's default is
