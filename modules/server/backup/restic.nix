@@ -12,7 +12,8 @@
 #
 # Per repository, `restic-<name>.service`:
 #   1. pings Healthchecks /start;
-#   2. backs up local paths and SQLite copies of this host (restic host = its hostname);
+#   2. backs up local paths, SQLite copies and whatever `local.prepare` writes into its
+#      staging directory, of this host (restic host = its hostname);
 #   3. copies a static, pinned restic to TrueNAS if needed and runs it there over
 #      SSH against the newest `backup-*` ZFS snapshot of each dataset (host
 #      "truenas"; modules/server/backup/restic-truenas.sh). The repo password goes over
@@ -65,6 +66,9 @@ let
 
   run =
     name: repo:
+    let
+      hasLocal = repo.local.sqlite != { } || repo.local.paths != [ ] || repo.local.prepare != null;
+    in
     pkgs.writeShellApplication {
       name = "restic-${name}-run";
       runtimeInputs = [
@@ -95,11 +99,30 @@ let
         # host that no longer exists.
         r unlock
 
-        ${lib.optionalString (repo.local.sqlite != { } || repo.local.paths != [ ]) ''
+        ${lib.optionalString hasLocal ''
           echo "== local (${hostName})"
           state=/var/lib/restic-${name}
           rm -rf "$state/sqlite"
-          mkdir -p "$state/sqlite"
+          mkdir -p "$state/sqlite"${
+            # `local.prepare`: whatever has to exist as a file before restic runs (a
+            # database dump). It gets the directory as its first argument, the directory
+            # is emptied first so a snapshot never holds last night's leftovers, and it
+            # is 0700 because what a prepare script writes is usually the most sensitive
+            # thing in the backup. Here, after `init` and `unlock`: a repository that
+            # cannot be reached must not cost a dump. The directory is backed up together
+            # with the paths below, so a prepare script never has to be told where its
+            # output is picked up.
+            #
+            # Interpolated onto the end of the line above rather than on a line of its
+            # own: an empty interpolation on its own line would leave a blank line
+            # behind, and that would change this script - and so nixos-manager's restic
+            # units - for every repository that does not use a prepare script.
+            lib.optionalString (repo.local.prepare != null) ''
+
+              rm -rf "$state/prepare"
+              install -d -m 0700 "$state/prepare"
+              ${lib.getExe repo.local.prepare} "$state/prepare"''
+          }
           ${lib.concatStrings (
             lib.mapAttrsToList (
               db: path:
@@ -123,7 +146,9 @@ let
             ) repo.local.sqlite
           )}
           r backup --host ${hostName} --tag nix --tag ${name} --compression auto \
-            "$state/sqlite" ${lib.escapeShellArgs repo.local.paths}
+            "$state/sqlite" ${
+              lib.optionalString (repo.local.prepare != null) ''"$state/prepare" ''
+            }${lib.escapeShellArgs repo.local.paths}
         ''}
 
         ${lib.optionalString (repo.truenas != [ ]) ''
@@ -228,6 +253,18 @@ let
             description = ''
               Run each `.backup` as the database file's owner and group (setpriv) instead of
               root, so a stopped app's WAL database never gets root-owned -wal/-shm files.
+            '';
+          };
+          prepare = mkOption {
+            type = types.nullOr types.package;
+            default = null;
+            description = ''
+              Run before `restic backup`, as root, with a private staging directory
+              (0700, emptied first) as its only argument; whatever it writes there is
+              part of the snapshot. For data that has to be *made* into a file first:
+              `pg_dump` of a PostgreSQL database, say, which `local.sqlite` cannot do.
+              A non-zero exit fails the run, so a half-written dump is never snapshotted
+              and Healthchecks reports it. Nothing by default.
             '';
           };
         };

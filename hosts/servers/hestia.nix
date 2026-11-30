@@ -53,6 +53,15 @@
       domain = "vanwaaijproductions.com";
       hostName = "mail.vanwaaijproductions.com";
     };
+
+    # Nightly restic of the Odoo and Stalwart databases, Odoo's filestore and the DKIM
+    # key, to a Hetzner Storage Box sub-account of this host's own - never the homelab's
+    # (docs/hestia-restore.md). Off until the owner has created that sub-account and its
+    # three 1Password items; the module refuses to be enabled without the values, which
+    # is why this is commented out rather than set to false
+    # (docs/hestia-odoo-mail-owner-tasks.md).
+    # hosting.backup.enable = true;
+    # hosting.backup.storageBox = { user = "uXXXXXX-subN"; host = "uXXXXXX-subN.your-storagebox.de"; hostKey = "ssh-ed25519 AAAA…"; };
   };
 
   config =

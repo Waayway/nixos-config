@@ -64,8 +64,32 @@ Three things are deliberately **not** secrets:
   never in 1Password and never in the Nix store. Its *public* half is a DNS record;
   `docs/mail.md` says how to read it out.
 
-## Slice B2 and later: Peppol, backups
+## Slice B2: backups (restic to a Storage Box sub-account of hestia's own)
 
-Added by the slices that introduce them (the Hetzner Storage Box sub-account for
-hestia's restic repository). Keep the tables above and this section in one file so
-there is a single list to work from.
+These three only matter once `hosting.backup.enable` is set in
+`hosts/servers/hestia.nix` (it is commented out: the sub-account does not exist yet).
+The module configures nothing at all without the Storage Box values, so a missing item
+here cannot break a switch - but a backup that cannot authenticate fails every night
+and the Healthchecks check goes down, which is the intended way to find out.
+
+| Item | Field | What it is | Who creates it | Read by |
+|---|---|---|---|---|
+| `storagebox-hestia` | `private key` | SSH private key of **hestia's own** Storage Box sub-account, in OpenSSH format (the reference asks for `?ssh-format=openssh`). A different key from the homelab's `storagebox-backup` on purpose: hestia is internet-facing, and a key that can write to a repository can delete from it. | Owner, with the sub-account | `restic-hestia.service` (`modules/server/backup/restic.nix`, secret `storageBoxKey`) |
+| `restic-hestia` | `password` | The restic repository password. **Losing it loses every backup**: restic cannot open a repository without it, and there is no recovery. It must exist nowhere but 1Password - not in the repo, not in the Nix store, and ideally also on paper somewhere, because a restore needs it *before* anything else works. | Owner, before the first backup | `restic-hestia.service` (secret `resticHestia`) |
+| `healthchecks-hestia-backup` | `url` | Ping URL of the Healthchecks check `homelab-hestia-backup`, i.e. `https://hc-ping.com/<ping key>/homelab-hestia-backup` (the ping key is in `healthchecks-ping-key`). The backup run pings `/start` and then its exit status with the log. | Owner, after the check exists | `restic-hestia.service` (secret `healthchecksUrl`) |
+
+```sh
+op --account KVKXJLIAFVBK5GYLWVS37CJCTE item create --vault Homelab \
+  --category login --title restic-hestia 'password=<a long generated string>'
+# the SSH key: create the item from the private key the sub-account was given
+# the ping URL: Healthchecks shows it on the check's page after the monitor has synced it
+```
+
+The Storage Box **user name, host name and SSH host key are not secrets** and live in
+`hosts/servers/hestia.nix` (`hosting.backup.storageBox`), like the homelab's do in
+`modules/server/backup/homelab.nix`.
+
+## Slice B2 and later: Peppol
+
+Added by the slices that introduce them. Keep the tables above and this section in one
+file so there is a single list to work from.
