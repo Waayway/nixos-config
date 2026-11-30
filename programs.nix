@@ -92,6 +92,14 @@ in
     inherit (inputs.self) nixosConfigurations;
   };
 
+  # Evaluation check of tools.publicSitesFrom and of the probes the monitor builds from
+  # it and from hosting.mail (tests/public-probes.nix).
+  checks.x86_64-linux.public-probes = import ./tests/public-probes.nix {
+    pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+    inherit lib tools;
+    inherit (inputs.self) nixosConfigurations;
+  };
+
   # VM test of Odoo and PostgreSQL (tests/hestia-odoo-vm.nix); needs KVM.
   checks.x86_64-linux.hestia-odoo-vm =
     inputs.nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest
