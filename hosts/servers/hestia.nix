@@ -29,7 +29,19 @@
       # Smoke test for the tailnet path (Service -> Traefik -> backend); drop once a
       # real app is routed.
       routes.whoami.backend = "http://127.0.0.1:8000";
+      # The internet-facing side, for odoo.vanwaaijproductions.com: ports 80 and 443
+      # and a Let's Encrypt certificate per site over HTTP-01. The DNS A record has
+      # to exist before the first start, or ACME keeps failing
+      # (docs/hestia-odoo-mail-owner-tasks.md).
+      public = {
+        enable = true;
+        acme.email = "thijs@vanwaaij.com";
+      };
     };
+
+    # Odoo 19 Community, the invoicing system of vanwaaijproductions.com
+    # (docs/odoo.md, docs/plans/2026-11-30-odoo-mail-peppol-design.md).
+    hosting.odoo.enable = true;
   };
 
   config =
