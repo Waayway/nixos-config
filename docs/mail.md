@@ -10,9 +10,15 @@ Everything below is **marked** for where it comes from:
 - **[src]** read out of the source of the exact version in this flake (Stalwart
   0.15.5, Odoo 19.0.20260104, Traefik 3.7.13). The file is named, so it can be
   checked again after an upgrade.
-- **[unverified]** not proven on a running system. **Nothing in this document has
-  been run**: slice B1 built and evaluated the configuration, it never started
-  Stalwart. Treat every [unverified] line as the thing to check first.
+- **[vm]** measured against a running Stalwart in `tests/hestia-mail-vm.nix`
+  (`nix build .#checks.x86_64-linux.hestia-mail-vm`), which boots this module's
+  configuration with the same accounts, ports, storage and certificate mechanism
+  that hestia uses. It is not hestia: no DNS, no internet, a self-signed
+  certificate and a hand-written ACME store instead of Traefik's.
+- **[unverified]** not proven anywhere. Treat every [unverified] line as the thing
+  to check first.
+
+Nothing here has been run **on hestia itself**: the agent has no SSH access to it.
 
 ## What runs
 
@@ -33,7 +39,7 @@ Everything below is **marked** for where it comes from:
 | Port | Listener | Open to | Why |
 |---|---|---|---|
 | 25 | `smtp` | the internet | Inbound mail. No authentication, and relaying is refused unless the session is authenticated [src: `session.rcpt.relay` defaults to `!is_empty(authenticated_as)`, `crates/common/src/config/smtp/session.rs`]. |
-| 587 | `submission` | the internet | Submission. Authentication is required because the port is not 25, and PLAIN/LOGIN are only offered once the session is TLS [src: `session.auth.require` is `local_port != 25`, `session.auth.mechanisms` is `[plain, login, oauthbearer, xoauth2]` only under `local_port != 25 && is_tls`, same file]. |
+| 587 | `submission` | the internet | Submission. Authentication is required because the port is not 25, and PLAIN/LOGIN are only offered once the session is TLS [src: `session.auth.require` is `local_port != 25`, `session.auth.mechanisms` is `[plain, login, oauthbearer, xoauth2]` only under `local_port != 25 && is_tls`, same file]. Note the *second* branch of that setting, `[oauthbearer, xoauth2]` under `local_port != 25` alone: before STARTTLS the session **does** advertise `AUTH`, with those two mechanisms, and `AUTH PLAIN` is answered `554 5.7.8 Authentication mechanism not supported` [vm]. The measured lists are `XOAUTH2 OAUTHBEARER` before STARTTLS and `PLAIN LOGIN XOAUTH2 OAUTHBEARER` after it [vm]. |
 | 993 | `imaps` | the internet | IMAP with implicit TLS (`tls.implicit = true`). There is no plain 143. |
 | 8080 | `http` | `127.0.0.1` | JMAP, the management API (`/api/...`) and the web interface. TLS is off on this listener; Traefik is in front of it. |
 
@@ -63,11 +69,75 @@ The file still wins for every key it sets, local or not: the database is merged
 into the file's keys with `or_insert` [src: `boot.rs`]. The cost is one
 `"Database key defined in local configuration, this might cause issues"` warning
 per such key at every start - from this module that is `session.auth.*`,
-`signature.*`, `report.domain`, `http.use-x-forwarded` and, when there is a relay,
-`queue.*`, plus `resolver.*`, `spam-filter.resource` and `webadmin.*` which the
-nixpkgs module sets. **Those warnings are expected.** What they mean in practice:
-editing one of those settings in the web interface appears to work and is undone
-by the next restart. Change them in `modules/server/hosting/mail.nix` instead.
+`signature.*`, `report.domain`, `http.use-x-forwarded`, `asn.type`,
+`spam-filter.pyzor.enable` and, when there is a relay, `queue.*`, plus
+`resolver.*`, `spam-filter.resource` and `webadmin.*` which the nixpkgs module
+sets - **sixteen** of them at every start, measured and named in the test's log
+[vm]: `asn.type`, `http.use-x-forwarded`, `report.domain`, `resolver.type`,
+`resolver.public-suffix.0000`, the three `session.auth.must-match-sender.*`, the
+four `signature.rsa-vanwaaijproductions.com.*`, `spam-filter.pyzor.enable`,
+`spam-filter.resource`, `webadmin.path` and `webadmin.resource`. **Those warnings
+are expected.** What they mean in practice: editing one of those settings in the
+web interface appears to work and is undone by the next restart. Change them in
+`modules/server/hosting/mail.nix` instead.
+
+**One start is the exception, and it is upstream's.** On the very first start,
+while `version.spam-filter` is still missing from the data store, Stalwart fetches
+the bundled spam filter resource and merges its keys into the live configuration
+with `config.keys.insert(...)` - plain `insert`, not the `or_insert` it uses for
+every other database key [src: `crates/common/src/manager/boot.rs`]. So for that
+one start the resource overwrites the configuration file for every key it carries
+(`spam-filter.*`, `http-lookup.*`, `lookup.*` and `asn.*`). Measured [vm]: the
+first start downloads the ASN data this module turns off, and no start after it
+does. If you ever drop the `stalwart` database, expect that one download again.
+
+### What this module turns off in the spam filter
+
+Two defaults come from `spam-filter-2.0.5/spam-filter.toml` and Stalwart's own
+code rather than from any decision here, and both are off:
+
+- `asn.type` is `"resource"` upstream, which fetches four CSV files from
+  `cdn.jsdelivr.net` at every start and again every `asn.expires` (1 day) - 8.6
+  MiB measured 2026-11-30, with `asn.max-size` allowing 100 MiB each - and keeps
+  the parsed address-to-ASN/country tables in memory, inside a 384 MB `MemoryHigh`
+  on a 3.8 GB node. It buys an ASN and country annotation for some spam rules.
+  `asn.type = "disable"` [src: `crates/common/src/config/network.rs`].
+- `spam-filter.pyzor.enable` defaults to **true** against the host
+  `public.pyzor.org` [src: `crates/common/src/config/spamfilter.rs`], which sends
+  a SHA-1 digest of the body of every incoming message to a public third party
+  over UDP. Off, because that is a decision about customer mail. Turning it back
+  on is one line in the module - and note that with it on, a host with no DNS for
+  `public.pyzor.org` logs `Configuration build error` at every start [vm].
+
+Everything else in the spam filter stays on: the DNSBLs, SPF/DKIM/DMARC/ARC
+verification and the forty-odd `STWT_*` rules.
+
+### Reading the log
+
+`journalctl -u stalwart` on its own is **not enough to debug this service**.
+Stalwart's journal tracer sends the detail of an event in fields named `details`,
+`reason` and `key` [src: `crates/trc/event-macro/src/lib.rs` makes the names
+camelCase, `crates/common/src/telemetry/tracers/journald.rs` sends them], and
+journald only accepts field names made of `A-Z`, `0-9` and `_`, so it drops all of
+them. What is left is the one-line event description: `Configuration build error`
+with no key, `Resource error` with no URL [vm].
+
+So the module also enables Stalwart's console tracer at `warn`
+(`tracer.stdout`), which writes the whole line - keys included - to stderr, and
+systemd puts that in the journal. Every warning and error therefore appears
+twice, once as a bare description and once in full:
+
+```
+stalwart[1522]: Resource error
+stalwart[1522]: 2026-11-30T15:14:51Z ERROR Resource error (resource.error) \
+  details = "Failed to download ASN/Geo data", url = "https://cdn.jsdelivr.net/..."
+```
+
+The journal tracer stays because it is the one that maps Stalwart's levels onto
+journald priorities, so `journalctl -p err -u stalwart` works and is the first
+thing to run after a change. The two tracers have independent levels
+[src: `crates/common/src/config/telemetry.rs`]; raise `tracer.stdout.level` to
+`info` in the module for a session if you need the per-message traffic in full.
 
 ## The certificate
 
@@ -106,7 +176,9 @@ Failure modes:
   993 fails the handshake. Stalwart logs a `certificate.default` build error and
   keeps running - a missing certificate is not fatal, because the TLS acceptor is
   built with a dynamic resolver [src: `crates/common/src/config/server/listener.rs`,
-  `parse_tcp_acceptors`]. [unverified]
+  `parse_tcp_acceptors`]. [unverified - the VM test always has a certificate,
+  because the ACME store is in place before the first boot; what it does show is
+  the other half, that the pair really is the one served on 993]
 - **Renewal.** Stalwart reads the certificate once, when it parses its
   configuration, and handles no SIGHUP [src: `crates/utils/src/lib.rs`,
   `wait_for_shutdown` waits for SIGTERM and SIGINT only], so the export restarts
@@ -175,7 +247,20 @@ dig +short TXT mail._domainkey.vanwaaijproductions.com
 # and in the received message's headers: dkim=pass header.d=vanwaaijproductions.com
 ```
 
-[unverified] - the key has never been generated and nothing has been signed.
+The generation and the signing are measured [vm]: the pre-start script writes the
+key once and leaves it alone on every later start (same SHA-256 across three
+starts), `mail.dns` is byte-for-byte the base64 of `openssl pkey -pubout` on the
+key beside it, and a message submitted on 587 arrives carrying
+
+```
+DKIM-Signature: v=1; a=rsa-sha256; s=mail; d=vanwaaijproductions.com;
+  c=relaxed/relaxed; h=Subject:To:From:Date:Message-ID; …
+```
+
+so the signature name `rsa-<domain>` really is the one Stalwart's default
+`auth.dkim.sign` expression looks for, and no further setting is needed. What is
+still [unverified] is the `dkim=pass` at the far end: that needs the published
+record, which only the owner can create.
 
 ## Storage and backups
 
@@ -208,7 +293,12 @@ build.
 
 Accounts are declarative. They are principals of Stalwart's `memory` directory
 [src: `crates/directory/src/backend/memory/config.rs`], which is the only
-directory 0.15.5 can take out of a configuration file. Consequences:
+directory 0.15.5 can take out of a configuration file. That this works as the
+live directory - IMAP login, delivery into the principal's INBOX, and the same
+mailbox after a restart because the principal keeps the id the data store gave it
+- was the single biggest open risk of the design and is now measured [vm]. The
+fallback it would have needed (`storage.directory = "internal"` plus a
+provisioning step over the management API) is not necessary. Consequences:
 
 - `hosting.mail.accounts` is the whole truth. An account removed there is gone
   after the next restart (its stored mail is not, until the account is purged).
@@ -222,6 +312,12 @@ directory 0.15.5 can take out of a configuration file. Consequences:
   [src: the last branch of `verify_secret_hash`,
   `crates/directory/src/core/secret.rs`]). A missing or empty credential makes the
   pre-start script exit 1, so no account can ever come up with an empty password.
+  All three halves of that are measured [vm]: the runtime copies are `0400` and
+  exactly one byte shorter than a 1Password field that ends in a newline, a
+  mailbox whose field ends in a newline signs in with the trimmed password, and
+  the pre-start script run with an empty credentials directory exits 1 with
+  `mail: credential … is missing or empty; refusing to start with an unset
+  password` and leaves the running service alone.
 
 The three accounts this module creates for Odoo:
 
@@ -388,10 +484,19 @@ to five minutes of delay. "Fetch Now" on the form forces a round.
 
 In order; stop at the first failure.
 
+**`systemctl status stalwart` says `active` before Stalwart is serving.** The unit
+is `Type=simple`, so systemd calls it active the moment the process is forked, and
+on a first start the process then spends about twenty seconds creating its tables
+and importing the spam filter's rules into PostgreSQL before it logs its first
+line [vm]. Wait for the ports (step 3), not for the unit.
+
 ```sh
-# 1. the service is up, and nothing in its log is an error rather than a warning
+# 1. the service is up, and nothing in its log is an error rather than a warning.
+# -p err is the real check: it is the priority Stalwart's own error level maps to.
 sudo systemctl status stalwart.service
-sudo journalctl -u stalwart -b --no-pager | grep -vi "defined in local configuration"
+sudo journalctl -u stalwart -b -p err --no-pager
+# the full text of every warning and error (the console tracer's copy)
+sudo journalctl -u stalwart -b --no-pager | grep -E 'ERROR|WARN'
 
 # 2. the secrets arrived and are not empty, and the DKIM key exists
 sudo ls -l /run/stalwart/secrets/ /var/lib/stalwart/dkim/ /var/lib/stalwart/tls/
@@ -411,21 +516,45 @@ workstation with `nix run nixpkgs#swaks -- …`, or use `openssl s_client` as be
 
 | # | Test | Expected |
 |---|---|---|
-| 1 | `swaks --to catchall@vanwaaijproductions.com --server 127.0.0.1:25` from the host | accepted, and the message appears for the `catchall` account |
-| 2 | Send from an outside address (a personal Gmail) to `thijs@vanwaaijproductions.com` | accepted on 25 once the MX record exists (slice B2); until then test with port 25 directly |
-| 3 | Send to `nobody-at-all@vanwaaijproductions.com` | lands in the `catchall` mailbox, not rejected |
-| 4 | Submission without TLS: `swaks --server mail…:587 --auth PLAIN` without `--tls` | **refused** (PLAIN is only offered on a TLS session) |
-| 5 | Submission with STARTTLS and the `odoo` credentials | accepted |
-| 6 | Submission with a wrong password | refused, and three failures in a row throttle the session |
-| 7 | Relay attempt: unauthenticated session on 25 with a recipient at another domain | **refused** (no open relay) |
-| 8 | IMAP: `openssl s_client -connect mail…:993` then `a login catchall <password>` | `a OK` |
-| 9 | Odoo: "Test Connection" on the outgoing server, "Test & Confirm" on both incoming ones | all green |
-| 10 | Odoo: send an invoice to a Gmail address | arrives, and the headers show `dkim=pass header.d=vanwaaijproductions.com`, `spf=pass` (needs the SPF record, slice B2) |
-| 11 | Reply to that invoice mail from Gmail | within 5 minutes the reply is on the invoice in Odoo |
-| 12 | Send to an address that does not exist at a real domain | the bounce arrives in the `bounce` mailbox and Odoo marks the message failed |
+| 1 | `swaks --to catchall@vanwaaijproductions.com --server 127.0.0.1:25` from the host | accepted, and the message appears for the `catchall` account. The RCPT half is [vm] (`250 2.1.5 OK` for an unknown local address, from loopback and from another machine). The DATA half is **not**, and the VM says why it cannot be: every DNS-dependent check on an unauthenticated session blocks for 15 seconds on a resolver that is not there - measured, SPF-EHLO, SPF-From and DMARC in turn, 277s → 292s → 307s → 322s - so the client gave up before Stalwart answered. On hestia, with a resolver, this is the test to run first |
+| 2 | Send from an outside address (a personal Gmail) to `thijs@vanwaaijproductions.com` | accepted on 25 once the MX record exists (slice B2); until then test with port 25 directly. EHLO must be an FQDN - `session.ehlo.reject-non-fqdn` is true on port 25, and a name without a dot is answered `550 5.5.0 Invalid EHLO domain` [src; the VM test hands its client an FQDN EHLO name for exactly this reason, so it never saw the 550] |
+| 3 | Send to `nobody-at-all@vanwaaijproductions.com` | lands in the `catchall` mailbox, not rejected [vm] |
+| 4 | Submission without TLS: `swaks --server mail…:587 --auth PLAIN` without `--tls` | **refused**, `554 5.7.8 Authentication mechanism not supported` - and note that `AUTH` *is* advertised there, with OAUTHBEARER and XOAUTH2 only [vm] |
+| 5 | Submission with STARTTLS and the `odoo` credentials | accepted, `235` [vm] |
+| 6 | Submission with a wrong password | refused, `535 5.7.8 Authentication credentials invalid`, and three failures in a row throttle the session [vm for the first, src for the throttle] |
+| 7 | Relay attempt: unauthenticated session on 25 with a recipient at another domain | **refused**, `550 5.1.2 Relay not allowed` (no open relay) [vm, from loopback and from another machine] |
+| 8 | IMAP: `openssl s_client -connect mail…:993` then `a login catchall <password>` | `a OK` [vm] |
+| 9 | Odoo: "Test Connection" on the outgoing server, "Test & Confirm" on both incoming ones | all green [unverified] |
+| 10 | Odoo: send an invoice to a Gmail address | arrives, and the headers show `dkim=pass header.d=vanwaaijproductions.com`, `spf=pass` (needs the SPF record, slice B2) [unverified; the `DKIM-Signature: … d=vanwaaijproductions.com; s=mail` header on a submitted message is [vm], the `pass` at the far end is not] |
+| 11 | Reply to that invoice mail from Gmail | within 5 minutes the reply is on the invoice in Odoo [unverified] |
+| 12 | Send to an address that does not exist at a real domain | the bounce arrives in the `bounce` mailbox and Odoo marks the message failed [unverified] |
 
 Tests 10 to 12 need the relay (Q16) or the port 25 limit lifted, and the DNS
-records from slice B2. [unverified] - none of this has been run.
+records from slice B2.
+
+What `tests/hestia-mail-vm.nix` already proves, so that a failure of it on hestia
+is about hestia and not about the configuration: the configuration parses, and
+across four starts of Stalwart the journal holds no configuration parse, build or
+macro error and no error-level event at all other than the first start's four ASN
+downloads; the `memory` directory serves IMAP on 993 and takes delivery on 587;
+the stores are created in PostgreSQL over the unix socket under
+`ProtectSystem=strict` (four socket connections of the `stalwart` role, against a
+pool limit of 8); the catch-all, the exact address and `+tag` sub-addressing each
+land in the intended mailbox and in no other; `must-match-sender` lets only the
+`odoo` login use another local address (`501 5.5.4` for anyone else); the DKIM
+record beside the key is byte-for-byte the public half of it and submitted mail
+carries `DKIM-Signature: … s=mail; d=vanwaaijproductions.com`; no password is in
+the rendered configuration and the trailing newline of a 1Password field is
+removed; two restarts in a row keep the key and the mailbox; the certificate
+export is a no-op when nothing changed and restarts Stalwart exactly once when it
+does, with the new pair really served on 993; and from another machine exactly
+25, 587 and 993 answer while 8080 and 5432 do not.
+
+Memory, which the module's header asked to have measured: `MemoryPeak` was **38
+MiB** against `MemoryHigh=384M` after four starts and six messages [vm]. That is
+a floor, not hestia's number - an empty mailstore, no IMAP client holding a
+session and no spam-filter model trained - but it is the first evidence that 384M
+is the right order of magnitude rather than a guess.
 
 ## Deliberately missing
 
@@ -441,6 +570,21 @@ records from slice B2. [unverified] - none of this has been run.
   outbound 25 on this host: the module prints a warning saying so, and outgoing
   mail would queue and expire. With it, every non-local recipient goes to the
   relay with STARTTLS **required** and no downgrade path.
+
+  Two things to know before picking one. Stalwart verifies the relay's
+  certificate against **compiled-in webpki roots**, not against the system trust
+  store [src: `rustls_client_config` in `crates/utils/src/lib.rs` extends an empty
+  `RootCertStore` with `webpki_roots::TLS_SERVER_ROOTS`], so adding a CA to
+  hestia's `security.pki.certificateFiles` will *not* make Stalwart trust a relay
+  with a private CA - only `queue.route.relay.tls.allow-invalid-certs` would, and
+  that throws away the point of requiring STARTTLS on the hop that carries the
+  relay credentials. Pick a relay with a publicly trusted certificate. And the
+  relay's sender-domain verification has to cover `vanwaaijproductions.com`, or it
+  will refuse our envelope senders.
+
+  This is also why the relay is the one thing `tests/hestia-mail-vm.nix` does not
+  cover: a VM relay can only have a self-signed certificate, so testing it would
+  mean turning off the very check that matters.
 - **Backups.** `pg_dump` above is the mechanism; wiring it into restic is a later
   slice.
 - **A monitoring probe.** `probePaths` is empty for the mail site, because every
