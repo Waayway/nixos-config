@@ -54,6 +54,15 @@
 # Every address, port and path below comes from the module's own settings, so a
 # changed port or selector still has to be consistent everywhere.
 #
+# Readiness is the listeners, never `wait_for_unit`: stalwart.service is
+# Type=simple, so systemd calls it active the moment the process is forked, and
+# on a first start the binary then spends another ~20 seconds creating its
+# tables and importing the spam filter's rules into PostgreSQL before it logs
+# anything at all. The first version of this test asserted on the journal in that
+# window and found it empty - which is how the five error-level events per start
+# that run 1 did find (the ASN/Geo downloads and pyzor, both now switched off in
+# the module) were nearly missed.
+#
 # Needs KVM and about ten minutes:
 #   nix build --no-link -L .#checks.x86_64-linux.hestia-mail-vm
 {
@@ -583,6 +592,42 @@ in
           ).strip()
 
 
+      def wait_until_ready(timeout: int = 240) -> None:
+          """Wait until Stalwart is actually serving.
+
+          `wait_for_unit` proves nothing here: the unit is Type=simple, so
+          systemd calls it active the moment the process is forked, and on a
+          first start the binary then spends another ~20 seconds creating its
+          tables and importing the spam filter's rules into PostgreSQL before it
+          logs its first line. The listeners are the readiness signal, and
+          waiting for them is also what makes `stalwart_errors()` below a real
+          assertion rather than a look at an empty journal.
+          """
+          try:
+              for port in PUBLIC_PORTS + [HTTP_PORT]:
+                  machine.wait_until_succeeds(port_up(port), timeout=timeout)
+          except Exception:
+              diagnose("a listener never appeared")
+              raise
+
+
+      def stalwart_errors() -> list:
+          """Every event Stalwart logged at error level.
+
+          Level::Error is journald's err priority (0.15.5,
+          crates/common/src/telemetry/tracers/journald.rs), and the
+          configuration parse, build and macro errors are all of that level
+          (crates/trc/src/event/level.rs), so an empty list is assertion 1.
+          """
+          return [
+              line
+              for line in machine.succeed(
+                  "journalctl -u stalwart -p err --no-pager -o cat -q"
+              ).splitlines()
+              if line.strip() and line.strip() != "-- No entries --"
+          ]
+
+
       def psql(query: str) -> str:
           """Run a query as PostgreSQL's superuser over the same unix socket.
 
@@ -612,23 +657,12 @@ in
       except Exception:
           diagnose("stalwart never became active")
           raise
-      diagnose("after boot")
 
       with subtest("the configuration parses and Stalwart logs no error"):
+          wait_until_ready()
+          diagnose("after the first start")
           assert machine.succeed("systemctl is-active stalwart").strip() == "active"
-          # Level::Error maps to journald's err priority (0.15.5,
-          # crates/common/src/telemetry/tracers/journald.rs), and every
-          # configuration parse, build and macro error is of that level
-          # (crates/trc/src/event/level.rs), so an empty list here is the whole
-          # of assertion 1.
-          errors = [
-              line
-              for line in machine.succeed(
-                  "journalctl -u stalwart -p err --no-pager -o cat -q"
-              ).splitlines()
-              if line.strip() and line.strip() != "-- No entries --"
-          ]
-          assert errors == [], errors
+          assert stalwart_errors() == [], stalwart_errors()
           machine.succeed(SAVE_JOURNAL)
           for fatal in (
               "Configuration parse error",
@@ -660,17 +694,10 @@ in
           assert modes.splitlines()[1].endswith("${host.services.stalwart.user} ${host.services.stalwart.group} 400")
           # And it is the pair the implicit-TLS listener hands out, which is the
           # whole point of the export.
-          machine.wait_until_succeeds(port_up(${portOf "imaps"}), timeout=60)
           served = probe("server-cert --port ${portOf "imaps"}")
           assert served.get("sha256") == der_sha256("${acme1}/cert.pem"), served
 
       with subtest("the memory directory: IMAP login and delivery"):
-          try:
-              for port in PUBLIC_PORTS + [HTTP_PORT]:
-                  machine.wait_until_succeeds(port_up(port), timeout=60)
-          except Exception:
-              diagnose("a listener never appeared")
-              raise
           # Every listener is where the module binds it, and the management
           # interface is only reachable from the machine itself.
           bound = listeners()
@@ -774,8 +801,7 @@ in
           for attempt in (1, 2):
               machine.succeed("systemctl restart stalwart")
               machine.wait_for_unit("stalwart.service")
-              for port in PUBLIC_PORTS:
-                  machine.wait_until_succeeds(port_up(port), timeout=60)
+              wait_until_ready()
               assert machine.succeed("systemctl is-active stalwart").strip() == "active", attempt
           assert machine.succeed("sha256sum ${dkimKey}").split()[0] == key_before
           # The principal keeps the id it was given in the data store, so its
@@ -784,14 +810,8 @@ in
               f"find --login catchall --password '{PW['catchall']}' --subject probe-delivery-first"
           )
           assert survived.get("count") == 1, survived
-          errors = [
-              line
-              for line in machine.succeed(
-                  "journalctl -u stalwart -p err --no-pager -o cat -q"
-              ).splitlines()
-              if line.strip() and line.strip() != "-- No entries --"
-          ]
-          assert errors == [], errors
+          # And a restart is as quiet as the first start was.
+          assert stalwart_errors() == [], stalwart_errors()
 
       with subtest("the submission policy on 587 and the open relay on 25"):
           # PLAIN is offered only after STARTTLS (upstream's
@@ -890,11 +910,13 @@ in
               diagnose("the renewed certificate was not exported")
               raise
           machine.wait_for_unit("stalwart.service")
-          for port in PUBLIC_PORTS:
-              machine.wait_until_succeeds(port_up(port), timeout=60)
+          wait_until_ready()
           assert stalwart_started() != started, "the renewal did not restart Stalwart"
           renewed = probe("server-cert --port ${portOf "imaps"}")
           assert renewed.get("sha256") == der_sha256("${acme2}/cert.pem"), renewed
+          # Everything above, five starts of Stalwart and a full round of mail
+          # later, and still not one event of error level.
+          assert stalwart_errors() == [], stalwart_errors()
 
       with subtest("what a message from the internet does on 25"):
           # Informational, and deliberately last: an unauthenticated message has
@@ -913,6 +935,9 @@ in
                   timeout=120,
               )
           print(machine.succeed("systemctl show stalwart -p MemoryPeak -p MemoryCurrent -p MemoryHigh"))
+          # Printed, not asserted: a DNSBL or SPF lookup for an unauthenticated
+          # message has nowhere to go in this VM.
+          print(f"error-level events after the unauthenticated message: {stalwart_errors()}")
           machine.succeed(SAVE_JOURNAL)
           print(machine.succeed(f"tail -40 {JOURNAL}"))
     '';
