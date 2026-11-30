@@ -131,8 +131,12 @@ let
 
   # A service's PATH is whatever systemd's default is, so both scripts below set
   # their own; the tools that matter are named with their store path anyway.
+  # diffutils is in it for `cmp`, which NixOS does *not* put in a unit's default
+  # PATH: without it the export below silently never recognises an unchanged
+  # certificate and restarts Stalwart every time it runs.
   scriptPath = lib.makeBinPath [
     pkgs.coreutils
+    pkgs.diffutils
     pkgs.gnugrep
   ];
 
@@ -143,15 +147,25 @@ let
 
     install -d -m 0700 ${secretsDir}
 
+    # Every file this script writes is removed first: it then gives them a mode
+    # that does not allow writing, and a second start (the runtime directory
+    # survives a reload, the state directory survives everything) would
+    # otherwise fail to truncate its own output and take the unit down with it.
+    write_private() {
+      rm -f "$1"
+      cat > "$1"
+      chmod "$2" "$1"
+    }
+
     copy_secret() {
       src="$CREDENTIALS_DIRECTORY/$1"
       if [ ! -s "$src" ]; then
         echo "mail: credential $1 is missing or empty; refusing to start with an unset password" >&2
         exit 1
       fi
-      # $(cat) drops the trailing newline a secret manager may have added.
-      printf '%s' "$(cat "$src")" > ${secretsDir}/"$1"
-      chmod 0400 ${secretsDir}/"$1"
+      # $(cat) drops the trailing newline a secret manager may have added:
+      # Stalwart compares the file's bytes with the password as typed.
+      printf '%s' "$(cat "$src")" | write_private ${secretsDir}/"$1" 0400
     }
 
     ${lib.concatMapStringsSep "\n" (n: "copy_secret ${lib.escapeShellArg n}") (
@@ -172,14 +186,16 @@ let
       echo "mail: generated a DKIM key in $key; publish ${dkimDir}/${cfg.dkim.selector}.dns as the DNS record" >&2
     fi
 
-    # The value of the DNS TXT record, ready to paste (docs/mail.md).
+    # The value of the DNS TXT record, ready to paste (docs/mail.md). Rewritten
+    # on every start, so it always matches the key next to it.
+    # `openssl pkey` rather than `openssl rsa`, which writes "writing RSA key" to
+    # stderr on every run and would put that in the journal at every start.
     {
       printf 'v=DKIM1; k=rsa; p='
-      ${lib.getExe' pkgs.openssl "openssl"} rsa -in "$key" -pubout -outform PEM \
+      ${lib.getExe' pkgs.openssl "openssl"} pkey -in "$key" -pubout -outform PEM \
         | grep -v -- '-----' | tr -d '\n'
       printf '\n'
-    } > ${dkimDir}/${cfg.dkim.selector}.dns
-    chmod 0444 ${dkimDir}/${cfg.dkim.selector}.dns
+    } | write_private ${dkimDir}/${cfg.dkim.selector}.dns 0444
   '';
 
   # Traefik owns 80 and 443 on this host, so Stalwart cannot answer an HTTP-01
@@ -456,9 +472,12 @@ lib.optionalAttrs hostPlatform.isLinux {
         type = lib.types.ints.positive;
         default = 2048;
         description = ''
-          Size of the generated RSA key. 2048 is what verifiers are required to
-          support; 4096 does not fit one 255-character DNS string and has to be
-          split over several, which some DNS interfaces get wrong.
+          Size of the generated RSA key. 2048 is the size every verifier is
+          required to support, and the one the published record was measured
+          against: its value is 410 characters, which already spans two of DNS's
+          255-character strings (resolvers concatenate them, and Cloudflare's
+          interface splits a long value itself). 4096 doubles that, which some
+          DNS interfaces get wrong, for no gain a mail verifier cares about.
         '';
       };
     };

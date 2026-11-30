@@ -114,9 +114,15 @@ Failure modes:
   retries. `GET /api/reload/certificate` would avoid the restart but needs an
   administrator token over HTTP [src: `crates/http/src/management/reload.rs`], so
   it was not worth the extra moving parts.
-- **Traefik's store becomes unreadable or changes shape.** The export exits 0 with
-  a message and leaves the old pair in place; mail keeps working with the
-  certificate it has until it expires.
+- **No entry for the mail host in Traefik's store, or no store at all.** The
+  export says so and exits 0, leaving whatever pair is already there in place.
+- **A corrupt store.** `jq` fails, so `stalwart-tls.service` fails and shows up in
+  `systemctl --failed` - deliberately loud. Stalwart still starts (it only
+  `wants` the export) and keeps serving the certificate it already has, so the
+  effect is a certificate that stops being renewed rather than mail that stops.
+
+Both of those, and the renewal path, were exercised against a synthetic
+`acme.json` in Traefik's real shape; see the slice B1 report.
 
 Check it:
 
@@ -143,8 +149,11 @@ sudo cat /var/lib/stalwart/dkim/mail.dns
 ```
 
 Publish it as a TXT record on `mail._domainkey.vanwaaijproductions.com`
-(`mail` is `hosting.mail.dkim.selector`). RSA 2048, which fits one 255-character
-DNS string.
+(`mail` is `hosting.mail.dkim.selector`). RSA 2048, so the value is 410
+characters: that is **two** of DNS's 255-character strings, which resolvers
+concatenate and Cloudflare's interface splits for you. Paste it as one value.
+[verified by running the generator: 392 base64 characters for a 2048-bit key,
+and the record is the public half of the key beside it]
 
 Signing needs no further configuration: Stalwart's default signing expression is
 `['rsa-' + sender_domain, 'ed25519-' + sender_domain]` when the sender's domain is
