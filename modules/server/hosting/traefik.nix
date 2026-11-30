@@ -13,8 +13,11 @@
 #     resolver); tcp 80 and 443 open in the firewall, nothing else;
 #   - per `public.sites.<name>`: a `Host(...)` router to `backend`, one
 #     `Host(...) && PathPrefix(...)` router per `pathPrefixes` entry (so `/api` goes straight
-#     to an app's backend), and optional basic auth (an htpasswd file from 1Password via
-#     opnix, never in the store) with `exemptPaths` routed around it;
+#     to an app's backend), optional basic auth (an htpasswd file from 1Password via
+#     opnix, never in the store) with `exemptPaths` routed around it, and
+#     `denyPathPrefixes` for paths this host does not serve publicly (an app's database
+#     manager, say): a router at the highest priority with a loopback-only
+#     `ipAllowList`, so the internet gets 403 and the node itself still reaches them;
 #   - those routers live in `01-public-routes.toml` in the watched directory, next to the
 #     tailnet ones, which stay as they are.
 {
@@ -70,6 +73,14 @@ let
   hasAuth = site: site.basicAuth.usersReference != null;
   authSites = lib.filterAttrs (_: hasAuth) pub.sites;
 
+  # Traefik has no "deny" middleware; an ipAllowList whose only ranges are loopback is
+  # the closest thing it does have (3.7's default rejectStatusCode is 403). The
+  # forwarded headers of these entrypoints are not trusted, so the address compared is
+  # the real peer's: the internet is refused and a request from the node itself (an SSH
+  # tunnel to 443, for a database manager one does need now and then) still passes.
+  denyMiddleware = "deny-public";
+  denySites = lib.filterAttrs (_: site: site.denyPathPrefixes != [ ]) pub.sites;
+
   prefixService = name: pre: "${name}-${slug pre}";
 
   # An exempt path goes to the backend of the longest `pathPrefixes` entry it falls under,
@@ -84,8 +95,9 @@ let
     in
     if matching == [ ] then name else prefixService name longest;
 
-  # Priorities as in the legacy compose stack: exemptions (100) over prefixes (75) over the
-  # site's catch-all (50), whatever the rule lengths. TLS comes from the entrypoint.
+  # Priorities as in the legacy compose stack: denials (200) over exemptions (100) over
+  # prefixes (75) over the site's catch-all (50), whatever the rule lengths. TLS comes
+  # from the entrypoint.
   siteRouters =
     name: site:
     let
@@ -125,6 +137,20 @@ let
           }
         ) site.basicAuth.exemptPaths
       )
+    )
+    // lib.listToAttrs (
+      map (
+        pre:
+        lib.nameValuePair "${name}-deny-${slug pre}" {
+          entryPoints = [ "websecure" ];
+          rule = "${hostRule} && PathPrefix(`${pre}`)";
+          # The middleware answers before the service is used; from loopback the
+          # request goes where it would have gone without the denial.
+          service = serviceFor name site pre;
+          middlewares = [ denyMiddleware ];
+          priority = 200;
+        }
+      ) site.denyPathPrefixes
     );
 
   siteServices =
@@ -137,24 +163,33 @@ let
       lib.nameValuePair (prefixService name pre) { loadBalancer.servers = [ { url = backend; } ]; }
     ) site.pathPrefixes;
 
+  # One attrset, so a site with both basic auth and denials keeps both (`//` on two
+  # `middlewares` keys would drop one).
+  publicMiddlewares =
+    lib.mapAttrs' (
+      name: site:
+      lib.nameValuePair "${name}-auth" {
+        basicAuth = {
+          usersFile = secretPaths.${authSecret name};
+          realm = site.basicAuth.realm;
+          # The app never sees the credentials.
+          removeHeader = true;
+        };
+      }
+    ) authSites
+    // lib.optionalAttrs (denySites != { }) {
+      ${denyMiddleware}.ipAllowList.sourceRange = [
+        "127.0.0.1/32"
+        "::1/128"
+      ];
+    };
+
   publicRoutes = format.generate "01-public-routes.toml" {
     http = {
       routers = lib.concatMapAttrs siteRouters pub.sites;
       services = lib.concatMapAttrs siteServices pub.sites;
     }
-    // lib.optionalAttrs (authSites != { }) {
-      middlewares = lib.mapAttrs' (
-        name: site:
-        lib.nameValuePair "${name}-auth" {
-          basicAuth = {
-            usersFile = secretPaths.${authSecret name};
-            realm = site.basicAuth.realm;
-            # The app never sees the credentials.
-            removeHeader = true;
-          };
-        }
-      ) authSites;
-    };
+    // lib.optionalAttrs (publicMiddlewares != { }) { middlewares = publicMiddlewares; };
   };
 
   siteType = lib.types.submodule (
@@ -201,6 +236,18 @@ let
             default = name;
             description = "The basic-auth realm the browser shows.";
           };
+        };
+        denyPathPrefixes = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          example = [ "/web/database" ];
+          description = ''
+            Prefixes (`PathPrefix(...)`) this host does not serve on the public
+            hostname: a router at the highest priority (200, over `exemptPaths`,
+            `pathPrefixes` and the catch-all) answers them 403 for every client but
+            loopback, so they stay reachable through an SSH tunnel to port 443 on the
+            node. Covers the paths below a prefix too (`/web/database/manager`).
+          '';
         };
         probePaths = lib.mkOption {
           type = lib.types.listOf lib.types.str;
