@@ -3,8 +3,14 @@
 # module's own autoInit create the database, and then proves the things only a
 # running Odoo can prove:
 #
-#   - /web/login answers 200 on 8069 and the database manager says it is disabled;
-#   - 8069 and 8072 are bound to loopback and nothing else, with two HTTP workers;
+#   - /web/login answers 200 on the configured port and the database manager says it
+#     is disabled;
+#   - every listening socket on the machine is on a loopback address, and the two
+#     addresses the module configures (http_interface with http_port and gevent_port)
+#     are among them, with two HTTP workers. Odoo 19's prefork server spawns the
+#     gevent/websocket process *after* its HTTP workers and that process imports Odoo
+#     all over again, so it arrives seconds after /web/login first answers: every
+#     listener is waited for, never sampled once;
 #   - the admin password is in the running process's environment and in no file the
 #     module renders into the store, and Odoo's effective configuration really takes
 #     `admin_passwd` from ODOO_ADMIN_PASSWD (dumped with --save and a sentinel);
@@ -105,6 +111,9 @@ in
     let
       package = nodes.machine.hosting.odoo.package;
       unit = nodes.machine.systemd.services.odoo.serviceConfig;
+      # Every address and port below comes from the module's own settings, so the
+      # test keeps asserting a relationship when they change.
+      opt = nodes.machine.services.odoo.settings.options;
       # The store file nixpkgs' module renders and points ODOO_RC at.
       odooRc = lib.removePrefix "ODOO_RC=" (
         lib.head (lib.filter (lib.hasPrefix "ODOO_RC=") (lib.toList unit.Environment))
@@ -113,31 +122,76 @@ in
       ocaModules = "auth_oidc,l10n_nl_tax_statement";
     in
     ''
+      # The addresses Odoo is configured to listen on, and nothing else.
+      odoo_listeners = [
+          "${opt.http_interface}:${toString opt.http_port}",
+          "${opt.http_interface}:${toString opt.gevent_port}",
+      ]
+
+
+      def diagnose(why: str) -> None:
+          """Everything needed to read a failure of the next assertion."""
+          print(f"--- {why} ---")
+          print(machine.execute("ss -ltnp")[1])
+          print(machine.execute("ps -eo pid,ppid,etime,vsz,rss,args | grep -i odoo | grep -v grep")[1])
+          print(machine.execute("journalctl -u odoo --no-pager | tail -80")[1])
+
+
       machine.start()
       machine.wait_for_unit("postgresql.target")
       # The first start creates the database and installs base (autoInit).
       machine.wait_for_unit("odoo.service")
-      machine.wait_for_open_port(8069)
+      machine.wait_for_open_port(${toString opt.http_port})
 
       with subtest("the service and its state"):
           print(machine.succeed("systemctl show odoo -p User -p DynamicUser -p MemoryMax -p OOMScoreAdjust -p Restart"))
           print(machine.succeed("stat -c '%n %U %a' /var/lib/private/odoo /var/lib/private/odoo/data"))
 
       with subtest("/web/login answers, the database manager does not"):
-          status = machine.succeed("curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8069/web/login").strip()
+          status = machine.succeed(
+              "curl -s -o /dev/null -w '%{http_code}' http://${opt.http_interface}:${toString opt.http_port}/web/login"
+          ).strip()
           assert status == "200", f"/web/login answered {status}"
           machine.succeed(
-              "curl -s http://127.0.0.1:8069/web/database/manager | grep -q 'database manager has been disabled'"
+              "curl -s http://${opt.http_interface}:${toString opt.http_port}/web/database/manager"
+              " | grep -q 'database manager has been disabled'"
           )
 
-      with subtest("loopback only, and two HTTP workers"):
+      with subtest("every listener is on loopback, and both of Odoo's are up"):
+          # The prefork master binds http_port before it forks anything, but the
+          # gevent process is a fresh interpreter that imports Odoo again - it is
+          # seconds behind the first answered request, so wait for each listener.
+          diagnose("before the listener assertions")
+          try:
+              for listener in odoo_listeners:
+                  machine.wait_until_succeeds(
+                      "ss -Hltn | awk '{ print $4 }' | grep -Fqx '" + listener + "'",
+                      timeout=90,
+                  )
+          except Exception:
+              diagnose("a listener never appeared")
+              raise
+
+          # And nothing on this machine listens anywhere but on loopback.
           listening = machine.succeed("ss -Hltn")
           print(listening)
-          assert "127.0.0.1:8069" in listening, listening
-          assert "127.0.0.1:8072" in listening, listening
-          assert "0.0.0.0:8069" not in listening and "*:8069" not in listening, listening
+          sockets = [line.split()[3] for line in listening.splitlines() if line.strip()]
+          for socket in sockets:
+              address = socket.rsplit(":", 1)[0].strip("[]")
+              assert address in ("127.0.0.1", "::1"), f"{socket} is not on loopback: {sockets}"
+          for listener in odoo_listeners:
+              assert listener in sockets, f"{listener} is gone again: {sockets}"
+
+          # The gevent process says which address it serves, which is what the
+          # /websocket route in the module sends traffic to.
           machine.wait_until_succeeds(
-              "test $(journalctl -u odoo | grep -o 'Worker WorkerHTTP ([[:digit:]]*) alive' | wc -l) -ge 2"
+              "journalctl -u odoo | grep -Fq"
+              " 'Evented Service (longpolling) running on ${opt.http_interface}:${toString opt.gevent_port}'",
+              timeout=90,
+          )
+          machine.wait_until_succeeds(
+              "test $(journalctl -u odoo | grep -o 'Worker WorkerHTTP ([[:digit:]]*) alive' | wc -l)"
+              " -ge ${toString opt.workers}"
           )
 
       with subtest("the addons are found, not skipped"):
@@ -173,6 +227,9 @@ in
           machine.fail("CREDENTIALS_DIRECTORY=/tmp/empty-creds ${wrapper} --version")
 
       with subtest("memory: the limits do not recycle workers"):
+          # vsz is what limit_memory_soft/_hard are compared against, so these are
+          # the numbers the module's estimate has to beat. Printed, not asserted:
+          # the soft limit above them is the assertion.
           print(machine.succeed("ps -eo pid,user,vsz,rss,comm,args | grep -F odoo | grep -v grep"))
           print(machine.succeed("systemctl show odoo -p MemoryCurrent -p MemoryPeak || true"))
           machine.fail("journalctl -u odoo | grep -qi 'memory limit'")
@@ -221,8 +278,19 @@ in
 
       with subtest("and Odoo still serves afterwards"):
           machine.succeed("systemctl start odoo")
-          machine.wait_for_open_port(8069)
-          status = machine.succeed("curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8069/web/login").strip()
+          for listener in odoo_listeners:
+              machine.wait_until_succeeds(
+                  "ss -Hltn | awk '{ print $4 }' | grep -Fqx '" + listener + "'",
+                  timeout=90,
+              )
+          status = machine.succeed(
+              "curl -s -o /dev/null -w '%{http_code}' http://${opt.http_interface}:${toString opt.http_port}/web/login"
+          ).strip()
           assert status == "200", f"/web/login answered {status} after installing the addons"
+          # The heaviest state this test reaches: the OCA modules and everything
+          # they depend on are in the registry. The address space of a worker here
+          # is the one limit_memory_soft has to sit above.
+          print(machine.succeed("ps -eo pid,user,vsz,rss,args | grep -F odoo | grep -v grep"))
+          machine.fail("journalctl -u odoo | grep -qi 'memory limit'")
     '';
 }
