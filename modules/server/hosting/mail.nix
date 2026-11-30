@@ -693,6 +693,24 @@ lib.optionalAttrs hostPlatform.isLinux {
         # whatever the public suffix list makes of the host name.
         report.domain = cfg.domain;
 
+        # Stalwart's journal tracer (upstream's default, which stays for the
+        # priorities, so `journalctl -p err -u stalwart` keeps working) sends the
+        # detail of an event in fields named `details`, `reason` and `key`.
+        # journald only accepts field names made of A-Z, 0-9 and underscore, so
+        # it drops all of them and the journal keeps nothing but the one-line
+        # event description: "Configuration build error" without the key,
+        # "Resource error" without the URL. That was measured in the VM test,
+        # where it made the first failure unreadable. The console tracer writes
+        # the whole line, keys included, to stderr, which systemd puts in the
+        # journal. At `warn` it only repeats the lines that are worth reading
+        # twice - a warning or an error - and leaves the per-message traffic to
+        # the journal tracer alone.
+        tracer.stdout = {
+          type = "stdout";
+          level = "warn";
+          ansi = false;
+        };
+
         # Two things the bundled spam filter resource switches on that this host
         # should not do. Both are database keys, so setting them here costs one
         # more "Database key defined in local configuration" warning each and the
