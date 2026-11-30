@@ -281,6 +281,38 @@ lib.optionalAttrs hostPlatform.isLinux {
 
     systemd.services.postgresql.serviceConfig.OOMScoreAdjust = -500;
 
+    # Who may sign in (Kanidm group `odoo-users`) and the OAuth2 client behind the
+    # "Log in with vanwaaij.com" button on Odoo's login page. The Odoo side is state
+    # in its database, entered once by hand: the provider `vanwaaij.com` with flow
+    # "OpenID Connect (authorization code flow)", the endpoints of
+    # `id.vanwaaij.com` and the secret from 1Password `kanidm-oauth2-odoo`
+    # (scripts/kanidm-oauth2-secret.sh) - docs/odoo.md has the exact values and the
+    # first-login bootstrap.
+    #
+    # `/auth_oauth/signin` is Odoo's one callback: core `auth_oauth`'s controller,
+    # and the same URL `auth_oidc` sends as `redirect_uri` when it swaps the code
+    # for tokens (models/res_users.py).
+    #
+    # `legacyCrypto`: `auth_oidc` validates the id_token with RS256 only, Kanidm
+    # signs with ES256 unless told otherwise. No group or role mapping, so three
+    # scopes are enough - who may sign in is decided by the scope map existing at
+    # all, and `preferred_username` is only a fallback for a human reading the logs
+    # (auth_oidc matches a user on the `sub` claim, which is the Kanidm UUID).
+    homelab.access.odoo = {
+      members = [ "thijs" ];
+      oidc = {
+        originUrls = [ "https://${cfg.host}/auth_oauth/signin" ];
+        originLanding = "https://${cfg.host}/";
+        preferShortUsername = true;
+        legacyCrypto = true;
+        scopes = [
+          "openid"
+          "email"
+          "profile"
+        ];
+      };
+    };
+
     # The public site: Odoo on 8069, the websocket on the gevent worker, and no
     # database manager from the internet (it is off in Odoo as well - two locks on
     # the same door, because this one is reachable from the whole internet).

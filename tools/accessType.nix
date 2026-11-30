@@ -51,6 +51,18 @@ lib.types.submodule {
                 spn (`thijs@id.vanwaaij.com`).
               '';
             };
+            legacyCrypto = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+              description = ''
+                Sign this client's tokens with RS256 instead of Kanidm's own ES256
+                (`oauth2_jwt_legacy_crypto_enable`; Kanidm calls it legacy, hence the
+                name). Only for an app that cannot verify ES256 - Odoo's OCA module
+                `auth_oidc` asks python-jose for `algorithms=["RS256"]` and nothing
+                else. The JWKS of the client then carries an RSA key instead of an EC
+                one, so an app configured for one does not accept the other.
+              '';
+            };
             usernames = lib.mkOption {
               type = lib.types.attrsOf lib.types.str;
               default = { };
