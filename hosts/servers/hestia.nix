@@ -54,6 +54,12 @@
       hostName = "mail.vanwaaijproductions.com";
     };
 
+    # The public IPv4 Hetzner gave this server, written down once: the monitor's probe
+    # of port 25 uses the address rather than a name (modules/server/monitoring/
+    # exporters.nix), and so do the SPF and reverse-DNS records in
+    # docs/hestia-mail-dns.md. There is no public IPv6.
+    homelab.monitoring.publicAddress = "157.90.114.18";
+
     # Nightly restic of the Odoo and Stalwart databases, Odoo's filestore and the DKIM
     # key, to a Hetzner Storage Box sub-account of this host's own - never the homelab's
     # (docs/hestia-restore.md). Off until the owner has created that sub-account and its

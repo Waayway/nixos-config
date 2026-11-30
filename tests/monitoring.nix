@@ -60,6 +60,8 @@ let
     "disk-full"
     "failed-unit"
     "route-down"
+    "public-site"
+    "mail-port"
     "truenas-pool"
     "log-budget"
     "memory"
@@ -363,8 +365,10 @@ assert monitor.homelab.access.grafana.members == [ "thijs" ];
 assert monitor.homelab.access.grafana.oidc.preferShortUsername;
 assert monitor.lodestar.links.grafana.group == "Infrastructure";
 assert lib.elem "https://grafana.vanwaaij.com/" probes;
-# alerts: one rule, contact point, route and check per hc; the watchdog pings every minute
-assert lib.length cps == 14;
+# alerts: one rule, contact point, route and check per hc; the watchdog pings every minute.
+# 16 rules plus the two checks that are pinged from outside instead (truenas, hestia's
+# backup) is 18 of the 20 the Healthchecks free plan allows.
+assert lib.length cps == 16;
 assert map (c: c.name) cps == map (h: "homelab-${h}") hcs;
 assert lib.all (
   c:
@@ -373,7 +377,7 @@ assert lib.all (
   in
   r.type == "webhook" && r.settings.url == "https://hc-ping.com/$HC_PING_KEY/${c.name}"
 ) cps;
-assert lib.length rules == 14;
+assert lib.length rules == 16;
 assert lib.all (r: lib.any (c: c.name == "homelab-${r.labels.hc}") cps) rules;
 assert (lib.head rules).data != [ ] && (lib.head rules).condition == "C";
 assert (lib.elemAt (lib.head rules).data 0).datasourceUid == "prometheus";
@@ -414,8 +418,26 @@ assert
   monitor.systemd.services.grafana.serviceConfig.EnvironmentFile == secrets.healthchecksPingEnv;
 assert opn.healthchecksPingEnv.services == [ "grafana.service" ];
 assert opn.healthchecksApiKey.services == [ "healthchecks-sync.service" ];
-assert map (c: c.slug) syncChecks == (map (h: "homelab-${h}") hcs) ++ [ "homelab-truenas" ];
-assert lib.all (c: c.timeout == 31536000) (lib.filter (c: c.slug != "homelab-watchdog") syncChecks);
+assert
+  map (c: c.slug) syncChecks == (map (h: "homelab-${h}") hcs)
+  ++ [
+    "homelab-hestia-backup"
+    "homelab-truenas"
+  ];
+# hestia's backup check is pinged by the backup itself, so it has no rule and its timeout
+# is the backup's own period rather than the year every alert-driven check gets.
+assert !(lib.any (r: r.labels.hc == "hestia-backup") rules);
+assert (lib.findFirst (c: c.slug == "homelab-hestia-backup") null syncChecks).timeout >= 86400;
+assert (lib.findFirst (c: c.slug == "homelab-hestia-backup") null syncChecks).keywords == null;
+assert lib.all (c: c.timeout == 31536000) (
+  lib.filter (
+    c:
+    !(lib.elem c.slug [
+      "homelab-watchdog"
+      "homelab-hestia-backup"
+    ])
+  ) syncChecks
+);
 assert (lib.findFirst (c: c.slug == "homelab-watchdog") null syncChecks).timeout == 300;
 assert (lib.findFirst (c: c.slug == "homelab-watchdog") null syncChecks).keywords == null;
 assert (lib.findFirst (c: c.slug == "homelab-truenas") null syncChecks).keywords != null;

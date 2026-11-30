@@ -12,6 +12,14 @@
 #                front-door route (flake routes without router-test's, plus the router's
 #                `extraRoutes`), by name through the tailnet's split DNS. Redirects are
 #                followed and any 2xx counts as up, so a sign-in redirect is "up".
+#   public       the same exporter probing the public sites of `hosting.traefik.public`
+#                (hestia) by their public names (`tools.publicSitesFrom`); its
+#                `probe_ssl_earliest_cert_expiry` feeds the certificate alert.
+#   mail,        the same exporter opening a TCP connection to the mail ports a host with
+#   mail-tls     `hosting.mail` binds to the internet (hestia: 25, 587, 993). Two jobs
+#                because one blackbox module cannot be both plain TCP and TLS: the
+#                implicit-TLS listener (993) is probed with TLS, which is also where the
+#                expiry of the certificate Stalwart really serves comes from.
 #   healthchecks Healthchecks.io's metrics endpoint, authorised with the read-only API
 #                key. The URL holds the project UUID, which is a secret in 1Password, so
 #                Prometheus gets it through a file_sd file that prometheus.service writes
@@ -44,6 +52,71 @@ let
     }
     // inputs.self.nixosConfigurations.router.config.homelab.router.extraRoutes;
 
+  # Public sites outside the front door (hosting.traefik.public on hestia), probed by their
+  # public name and certificate: `https://<host><path>` for each of a site's `probePaths`.
+  publicTargets = lib.concatLists (
+    mapAttrsToList (
+      name: s:
+      map (path: {
+        targets = [ "https://${s.host}${path}" ];
+        labels = {
+          site = name;
+          host = s.declaredBy;
+        };
+      }) s.probePaths
+    ) (tools.publicSitesFrom { inherit lib; } { inherit (inputs.self) nixosConfigurations; })
+  );
+
+  # Hosts that run the mail server (`hosting.mail`), and the ports Stalwart binds on an
+  # address other than loopback - read from the listeners themselves, so a port that the
+  # mail module adds or drops changes the probes with it and nothing is listed twice.
+  mailConfigs = lib.filterAttrs (
+    _: c: c.config ? hosting && c.config.hosting ? mail && c.config.hosting.mail.enable
+  ) inputs.self.nixosConfigurations;
+
+  bindAddr = b: lib.concatStringsSep ":" (lib.init (lib.splitString ":" b));
+  bindPort = b: lib.toInt (lib.last (lib.splitString ":" b));
+  isLoopback = b: lib.hasPrefix "127." (bindAddr b) || bindAddr b == "[::1]";
+
+  # { port; tls; } per public mail listener. `tls` is the listener's own implicit-TLS
+  # setting, not a guess from the port number, so 993 is probed with TLS because it is
+  # configured that way.
+  mailListeners =
+    c:
+    lib.concatMap (
+      l:
+      map (b: { port = bindPort b; } // { tls = l.tls.implicit or false; }) (
+        lib.filter (b: !(isLoopback b)) l.bind
+      )
+    ) (lib.attrValues c.config.services.stalwart.settings.server.listener);
+
+  # Port 25 is probed by **address**: it is the address the MX record and the reverse DNS
+  # are about, and probing it directly keeps a DNS mistake from looking like a dead mail
+  # server (the records are checked by scripts/check-hestia-mail-dns.sh instead).
+  # Everything else is probed by the name a mail client uses, which is also the name the
+  # certificate has to match - and the name blackbox then uses for SNI.
+  mailAddress =
+    c: port:
+    if port == 25 && c.config.homelab.monitoring.publicAddress != null then
+      c.config.homelab.monitoring.publicAddress
+    else
+      c.config.hosting.mail.hostName;
+
+  mailTargets =
+    tls:
+    lib.concatLists (
+      mapAttrsToList (
+        cname: c:
+        map (l: {
+          targets = [ "${mailAddress c l.port}:${toString l.port}" ];
+          labels = {
+            host = cname;
+            mail = c.config.hosting.mail.hostName;
+          };
+        }) (lib.filter (l: l.tls == tls) (mailListeners c))
+      ) mailConfigs
+    );
+
   blackboxConfig = builtins.toFile "blackbox.yml" (
     builtins.toJSON {
       modules.http_2xx = {
@@ -54,6 +127,25 @@ let
           follow_redirects = true;
           valid_status_codes = [ ];
           preferred_ip_protocol = "ip4";
+        };
+      };
+      # Is the port open at all? No protocol dialogue: a probe that spoke SMTP would be
+      # a nicer check and a worse neighbour (a mail server counts aborted sessions).
+      modules.tcp_connect = {
+        prober = "tcp";
+        timeout = "10s";
+        tcp.preferred_ip_protocol = "ip4";
+      };
+      # The same, with the TLS handshake, which is what produces
+      # probe_ssl_earliest_cert_expiry for the certificate Stalwart serves on 993. The
+      # name is verified (the target is a name, so blackbox sends it as SNI): a
+      # certificate that does not match is a certificate a mail client refuses too.
+      modules.tcp_tls = {
+        prober = "tcp";
+        timeout = "10s";
+        tcp = {
+          preferred_ip_protocol = "ip4";
+          tls = true;
         };
       };
     }
@@ -145,7 +237,42 @@ lib.optionalAttrs hostPlatform.isLinux {
             }
             // viaExporter "127.0.0.1:9115"
           )
-        ];
+        ]
+        # Each of the three below only exists when some host in the flake has what it
+        # probes, so a monitor without public sites or mail is unchanged.
+        ++ lib.optional (publicTargets != [ ]) (
+          {
+            job_name = "public";
+            metrics_path = "/probe";
+            params.module = [ "http_2xx" ];
+            scrape_interval = "1m";
+            static_configs = publicTargets;
+          }
+          // viaExporter "127.0.0.1:9115"
+        )
+        ++ lib.optional (mailTargets false != [ ]) (
+          {
+            job_name = "mail";
+            metrics_path = "/probe";
+            params.module = [ "tcp_connect" ];
+            # Not every minute like the rest: these open a TCP connection to a mail
+            # server and drop it, and a mail server's own rate limiting counts that.
+            # Five minutes is plenty for a port that is either open or not.
+            scrape_interval = "5m";
+            static_configs = mailTargets false;
+          }
+          // viaExporter "127.0.0.1:9115"
+        )
+        ++ lib.optional (mailTargets true != [ ]) (
+          {
+            job_name = "mail-tls";
+            metrics_path = "/probe";
+            params.module = [ "tcp_tls" ];
+            scrape_interval = "5m";
+            static_configs = mailTargets true;
+          }
+          // viaExporter "127.0.0.1:9115"
+        );
       }
 
       (lib.mkIf cfg.pve.enable {

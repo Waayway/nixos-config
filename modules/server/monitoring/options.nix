@@ -24,6 +24,19 @@
       default = 200;
       description = "Log volume this host may send per day, in megabytes.";
     };
+    publicAddress = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "157.90.114.18";
+      description = ''
+        This host's own public IPv4 address, for the probes that have to use the address
+        instead of a name: the SMTP port of a mail server, where a probe by name would
+        turn a wrong A record into "the mail server is down" (the records themselves are
+        checked by `scripts/check-hestia-mail-dns.sh`). The one place the address is
+        written down in this flake; `null` for a host that has no public address, which
+        then gets probed by name or not at all.
+      '';
+    };
     targets = lib.mkOption {
       type = lib.types.attrsOf (
         lib.types.submodule {
