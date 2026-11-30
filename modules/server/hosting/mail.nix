@@ -709,6 +709,15 @@ lib.optionalAttrs hostPlatform.isLinux {
         #    annotation for some spam rules. Not worth a boot-time dependency on
         #    a CDN here; `"disable"` is upstream's own off switch
         #    (crates/common/src/config/network.rs).
+        #    One start is not covered, and it cannot be from here: on the very
+        #    first start, while `version.spam-filter` is still missing from the
+        #    data store, Stalwart imports the whole resource into the live
+        #    configuration with `insert` rather than `or_insert`
+        #    (crates/common/src/manager/boot.rs), which overwrites this line for
+        #    that start only - so hestia downloads the four files once, ever,
+        #    and never again. Measured in the VM test, documented in
+        #    docs/mail.md. Pinning `version.spam-filter` here to skip the import
+        #    would also skip the forty-odd spam rules, which is worse.
         #  - `spam-filter.pyzor.enable` defaults to true against the host
         #    `public.pyzor.org` (crates/common/src/config/spamfilter.rs), which
         #    sends a SHA-1 digest of the body of every incoming message to a
