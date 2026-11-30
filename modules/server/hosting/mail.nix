@@ -805,11 +805,16 @@ lib.optionalAttrs hostPlatform.isLinux {
       };
 
     # Its own database and role in the PostgreSQL this host already runs for
-    # Odoo. mkDefault on the version so a mail-only host still gets the one the
-    # Odoo module pins, without the two definitions fighting.
+    # Odoo. The version is deliberately *not* set here: nixpkgs' own module
+    # defines `services.postgresql.package` with mkDefault in its config section
+    # (chosen from system.stateVersion), so a second mkDefault is a conflict of
+    # equal priorities and the host stops evaluating with "defined multiple
+    # times" - which hestia hid, because hosting/odoo.nix pins 17 without
+    # mkDefault and that plain definition outranks both. There is one cluster on
+    # the host, so whoever needs a specific major pins it (the Odoo module does);
+    # Stalwart does not care, and a mail-only host gets the one nixpkgs picks.
     services.postgresql = {
       enable = true;
-      package = lib.mkDefault pkgs.postgresql_17;
       ensureDatabases = [ database ];
       ensureUsers = [
         {
