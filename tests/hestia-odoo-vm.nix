@@ -29,6 +29,13 @@
 # test: `hosting.traefik.public` (an option set; traefik.nix needs Tailscale and
 # opnix) and opnix's secrets, whose "1Password" value is a file in the store.
 #
+# No assertion here ends a pipeline in `grep -q`. The driver runs every command with
+# `set -euo pipefail`, and a `grep -q` that matches exits before its producer has
+# finished writing, so the producer dies of EPIPE and the pipeline reports *that*:
+# `curl … | grep -q` then fails on a match, and `machine.fail("journalctl … | grep
+# -q …")` passes whether or not the pattern is there. Output goes to a file and the
+# greps read the file, or awk (which drains its input) does the matching.
+#
 # Needs KVM and a few minutes:
 #   nix build --no-link -L .#checks.x86_64-linux.hestia-odoo-vm
 {
@@ -120,6 +127,7 @@ in
       );
       wrapper = unit.ExecStart;
       ocaModules = "auth_oidc,l10n_nl_tax_statement";
+      odooUrl = "http://${opt.http_interface}:${toString opt.http_port}";
     in
     ''
       # The addresses Odoo is configured to listen on, and nothing else.
@@ -127,6 +135,10 @@ in
           "${opt.http_interface}:${toString opt.http_port}",
           "${opt.http_interface}:${toString opt.gevent_port}",
       ]
+      journal = "/tmp/odoo-journal.txt"
+      # A shell command that writes that file; `&&`-joined, so it can go into
+      # wait_until_succeeds together with the grep that reads it.
+      save_journal = f"journalctl -u odoo --no-pager > {journal}"
 
 
       def diagnose(why: str) -> None:
@@ -135,6 +147,18 @@ in
           print(machine.execute("ss -ltnp")[1])
           print(machine.execute("ps -eo pid,ppid,etime,vsz,rss,args | grep -i odoo | grep -v grep")[1])
           print(machine.execute("journalctl -u odoo --no-pager | tail -80")[1])
+
+
+      def listener_up(address: str) -> str:
+          """A command that is true exactly when something listens on `address`.
+
+          awk drains ss's output, so there is no early exit for pipefail to trip
+          over, and `$4` is ss's local address:port column.
+          """
+          return (
+              "ss -Hltn | awk -v want='" + address + "'"
+              " '$4 == want { found = 1 } END { exit !found }'"
+          )
 
 
       machine.start()
@@ -149,12 +173,12 @@ in
 
       with subtest("/web/login answers, the database manager does not"):
           status = machine.succeed(
-              "curl -s -o /dev/null -w '%{http_code}' http://${opt.http_interface}:${toString opt.http_port}/web/login"
+              "curl -s -o /dev/null -w '%{http_code}' ${odooUrl}/web/login"
           ).strip()
           assert status == "200", f"/web/login answered {status}"
           machine.succeed(
-              "curl -s http://${opt.http_interface}:${toString opt.http_port}/web/database/manager"
-              " | grep -q 'database manager has been disabled'"
+              "curl -s -o /tmp/database-manager.html ${odooUrl}/web/database/manager",
+              "grep -q 'database manager has been disabled' /tmp/database-manager.html",
           )
 
       with subtest("every listener is on loopback, and both of Odoo's are up"):
@@ -164,10 +188,7 @@ in
           diagnose("before the listener assertions")
           try:
               for listener in odoo_listeners:
-                  machine.wait_until_succeeds(
-                      "ss -Hltn | awk '{ print $4 }' | grep -Fqx '" + listener + "'",
-                      timeout=90,
-                  )
+                  machine.wait_until_succeeds(listener_up(listener), timeout=90)
           except Exception:
               diagnose("a listener never appeared")
               raise
@@ -185,27 +206,34 @@ in
           # The gevent process says which address it serves, which is what the
           # /websocket route in the module sends traffic to.
           machine.wait_until_succeeds(
-              "journalctl -u odoo | grep -Fq"
-              " 'Evented Service (longpolling) running on ${opt.http_interface}:${toString opt.gevent_port}'",
+              save_journal
+              + " && grep -Fq 'Evented Service (longpolling) running on"
+              " ${opt.http_interface}:${toString opt.gevent_port}' "
+              + journal,
               timeout=90,
           )
+          # One HTTP worker per `workers`, and `grep -c` reads all of the file.
           machine.wait_until_succeeds(
-              "test $(journalctl -u odoo | grep -o 'Worker WorkerHTTP ([[:digit:]]*) alive' | wc -l)"
+              save_journal
+              + f" && test \"$(grep -c 'Worker WorkerHTTP ([[:digit:]]*) alive' {journal} || true)\""
               " -ge ${toString opt.workers}"
           )
 
       with subtest("the addons are found, not skipped"):
           # What a shell-quoted addons_path looks like in the log (nixpkgs' default).
-          machine.fail("journalctl -u odoo | grep -q 'no such directory'")
-          machine.fail("journalctl -u odoo | grep -q 'invalid addons directory'")
+          machine.succeed(save_journal)
+          machine.fail(f"grep -q 'no such directory' {journal}")
+          machine.fail(f"grep -q 'invalid addons directory' {journal}")
 
       with subtest("the admin password is in the process, not in the store"):
           machine.fail("grep -q '${adminPassword}' ${odooRc}")
-          machine.fail("systemctl cat odoo | grep -q '${adminPassword}'")
+          machine.succeed("systemctl cat odoo > /tmp/odoo-unit.txt")
+          machine.fail("grep -q '${adminPassword}' /tmp/odoo-unit.txt")
           machine.fail("grep -q '${adminPassword}' ${wrapper}")
           pid = machine.succeed("systemctl show -p MainPID --value odoo").strip()
           machine.succeed(
-              f"tr '\\0' '\\n' < /proc/{pid}/environ | grep -qx 'ODOO_ADMIN_PASSWD=${adminPassword}'"
+              f"tr '\\0' '\\n' < /proc/{pid}/environ > /tmp/odoo-environ.txt",
+              "grep -qx 'ODOO_ADMIN_PASSWD=${adminPassword}' /tmp/odoo-environ.txt",
           )
 
       with subtest("ODOO_ADMIN_PASSWD becomes Odoo's admin_passwd"):
@@ -232,8 +260,9 @@ in
           # the soft limit above them is the assertion.
           print(machine.succeed("ps -eo pid,user,vsz,rss,comm,args | grep -F odoo | grep -v grep"))
           print(machine.succeed("systemctl show odoo -p MemoryCurrent -p MemoryPeak || true"))
-          machine.fail("journalctl -u odoo | grep -qi 'memory limit'")
-          machine.fail("journalctl -u odoo | grep -qi 'triggering massive restart'")
+          machine.succeed(save_journal)
+          machine.fail(f"grep -qi 'memory limit' {journal}")
+          machine.fail(f"grep -qi 'triggering massive restart' {journal}")
 
       with subtest("wkhtmltopdf renders under the unit's syscall filter"):
           machine.succeed("grep -q wkhtmltopdf ${package}/bin/odoo")
@@ -250,7 +279,10 @@ in
               "--property=RestrictRealtime=yes "
               "wkhtmltopdf --disable-smart-shrinking /tmp/invoice.html /tmp/invoice.pdf"
           )
-          machine.succeed("test -s /tmp/invoice.pdf && head -c 4 /tmp/invoice.pdf | grep -q PDF")
+          machine.succeed(
+              "test -s /tmp/invoice.pdf",
+              "test \"$(head -c 4 /tmp/invoice.pdf)\" = '%PDF'",
+          )
 
       with subtest("the two OCA modules install"):
           machine.succeed("systemctl stop odoo")
@@ -279,18 +311,16 @@ in
       with subtest("and Odoo still serves afterwards"):
           machine.succeed("systemctl start odoo")
           for listener in odoo_listeners:
-              machine.wait_until_succeeds(
-                  "ss -Hltn | awk '{ print $4 }' | grep -Fqx '" + listener + "'",
-                  timeout=90,
-              )
+              machine.wait_until_succeeds(listener_up(listener), timeout=90)
           status = machine.succeed(
-              "curl -s -o /dev/null -w '%{http_code}' http://${opt.http_interface}:${toString opt.http_port}/web/login"
+              "curl -s -o /dev/null -w '%{http_code}' ${odooUrl}/web/login"
           ).strip()
           assert status == "200", f"/web/login answered {status} after installing the addons"
           # The heaviest state this test reaches: the OCA modules and everything
           # they depend on are in the registry. The address space of a worker here
           # is the one limit_memory_soft has to sit above.
           print(machine.succeed("ps -eo pid,user,vsz,rss,args | grep -F odoo | grep -v grep"))
-          machine.fail("journalctl -u odoo | grep -qi 'memory limit'")
+          machine.succeed(save_journal)
+          machine.fail(f"grep -qi 'memory limit' {journal}")
     '';
 }
