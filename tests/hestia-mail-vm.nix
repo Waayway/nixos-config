@@ -6,19 +6,20 @@
 #
 # The twelve things reports/slice-b1.md asked for, in its priority order:
 #
-#   1. the configuration parses - the service reaches active, no Stalwart event of
-#      error level is in the journal at all (the configuration parse/build/macro
-#      errors among them), which is what validates every setting the module took
-#      from the 0.15.5 source;
+#   1. the configuration parses - the service serves, and the only Stalwart events
+#      of error level in the journal are the first start's four ASN downloads (see
+#      below); no configuration parse, build or macro error is among them, which is
+#      what validates every setting the module took from the 0.15.5 source;
 #   2. the `memory` directory works end to end - IMAP login on 993 with a password
 #      that only exists as a systemd credential, and a message submitted on 587 is
 #      delivered to the mailbox and can be read back;
 #   3. PostgreSQL over the unix socket under the sandbox nixpkgs' module applies
 #      (ProtectSystem=strict) - Stalwart's tables exist in its own database and its
 #      connections are socket connections of its own role;
-#   4. the submission policy - no AUTH is offered on 587 before STARTTLS, a wrong
-#      password is refused, and an unauthenticated session on 25 may deliver to the
-#      domain but not relay away from it;
+#   4. the submission policy - 587 offers no password mechanism before STARTTLS and
+#      refuses AUTH PLAIN outright, offers PLAIN and LOGIN after it, refuses a wrong
+#      password, and an unauthenticated session on 25 may deliver to the domain but
+#      not relay away from it;
 #   5. the catch-all, the exact address and sub-addressing each land in the mailbox
 #      the module intends;
 #   6. must-match-sender - the submission account may use another local address as
@@ -34,10 +35,16 @@
 #      script that could not run twice;
 #  10. the certificate export - a hand-written ACME store in Traefik's shape is
 #      exported, the pair Stalwart actually serves on 993 is the one in it, a second
-#      export of the same store restarts nothing, and a renewed store does.
+#      export of the same store restarts nothing, and a renewed store does;
+#  12. the firewall, from a second machine with nothing on it: the three ports the
+#      module opens answer and the management interface and PostgreSQL do not, and
+#      a real SMTP session from off-host is accepted for the domain and refused for
+#      anyone else's.
 #
-#  11 (the relay) and 12 (the firewall from another machine) need a second node and
-#  are not in this file yet; reports/slice-b3.md says what is missing.
+#  11 (the relay) is the one that is not here. reports/slice-b3.md says why: it needs
+#  `hosting.mail.relay` set, which is not the configuration hosts/servers/hestia.nix
+#  runs, and Stalwart verifies an outbound certificate against compiled-in webpki
+#  roots only (crates/utils/src/lib.rs), so a VM cannot test the half that matters.
 #
 # The real module is imported. Stubbed, because their own modules need Tailscale,
 # opnix and 1Password: `hosting.traefik.public` (an option set, with the ACME store
@@ -162,7 +169,9 @@ let
     import sys
     from base64 import b64encode
 
-    HOST = "127.0.0.1"
+    # The mail host. Loopback unless the caller is on another machine, which is
+    # how the firewall assertions reach it.
+    HOST = os.environ.get("MAIL_HOST", "127.0.0.1")
     SMTP_PORT = int(os.environ["MAIL_SMTP_PORT"])
     SUBMISSION_PORT = int(os.environ["MAIL_SUBMISSION_PORT"])
     IMAPS_PORT = int(os.environ["MAIL_IMAPS_PORT"])
@@ -268,18 +277,26 @@ let
         return out
 
 
-    def cmd_auth_without_tls(args):
-        """Submission before STARTTLS: PLAIN must not even be offered."""
+    def cmd_auth_mechanisms(args):
+        """What AUTH submission offers and accepts before and after STARTTLS.
+
+        One session: EHLO, read the mechanisms, try AUTH PLAIN with the real
+        password, then STARTTLS and read the mechanisms again.
+        """
         conn = smtplib.SMTP(HOST, SUBMISSION_PORT, local_hostname=EHLO_NAME, timeout=60)
         ehlo, _ = conn.ehlo()
-        token = b64encode(("\0%s\0%s" % (args.login, args.password)).encode()).decode()
-        code, reply = conn.docmd("AUTH", "PLAIN " + token)
         out = {
             "ehlo": ehlo,
             "features": sorted(conn.esmtp_features.keys()),
-            "auth_code": code,
-            "auth_reply": text(reply),
+            "mechanisms_before_tls": conn.esmtp_features.get("auth", ""),
         }
+        token = b64encode(("\0%s\0%s" % (args.login, args.password)).encode()).decode()
+        code, reply = conn.docmd("AUTH", "PLAIN " + token)
+        out["auth_code"] = code
+        out["auth_reply"] = text(reply)
+        conn.starttls(context=unverified())
+        conn.ehlo()
+        out["mechanisms_after_tls"] = conn.esmtp_features.get("auth", "")
         conn.close()
         return out
 
@@ -372,7 +389,7 @@ let
         find.add_argument("--expect", type=int)
         find.add_argument("--dump", action="store_true")
         add("submit", cmd_submit, "--login", "--password", "--sender", "--rcpt", "--subject")
-        add("auth-without-tls", cmd_auth_without_tls, "--login", "--password")
+        add("auth-mechanisms", cmd_auth_mechanisms, "--login", "--password")
         add("bad-password", cmd_bad_password, "--login", "--password")
         add("mail-from", cmd_mail_from, "--login", "--password", "--sender")
         add("rcpt", cmd_rcpt, "--sender", "--rcpt")
@@ -454,20 +471,6 @@ in
 
     services.onepassword-secrets.secretPaths = lib.mapAttrs (_: file: "${file}") secretFiles;
 
-    # Stalwart's journal tracer sends the detail of an event in fields named
-    # `details`, `reason` and `key`; journald only accepts field names of
-    # [A-Z0-9_], so it drops them and the journal keeps nothing but the one-line
-    # event description. The stdout tracer writes the whole line, keys included,
-    # to stderr, which systemd puts in the journal - and that is what makes a
-    # failure of this test readable. Test scaffolding: it adds a tracer, it does
-    # not change a setting the module makes.
-    services.stalwart.settings.tracer.stdout = {
-      type = "stdout";
-      level = "info";
-      ansi = false;
-      enable = true;
-    };
-
     # Traefik is not run; this is its ACME store, in place before the first boot.
     systemd.tmpfiles.rules = [
       "d /var/lib/traefik 0700 root root -"
@@ -478,6 +481,22 @@ in
       mailprobe
       pkgs.openssl
       pkgs.iproute2
+    ];
+  };
+
+  # A second machine with nothing on it, to see the mail host's firewall from
+  # the outside - which is the only place the difference between "bound on
+  # 127.0.0.1" and "bound everywhere but filtered" is visible. Not named
+  # `probe`: the driver puts every node name in the script's namespace, and
+  # `probe()` is this test's own helper.
+  nodes.outside = {
+    virtualisation.memorySize = 512;
+    # Nothing of ours is behind it, and it must not get in the way of its own
+    # outgoing probes.
+    networking.firewall.enable = false;
+    environment.systemPackages = [
+      mailprobe
+      pkgs.netcat-gnu
     ];
   };
 
@@ -556,11 +575,16 @@ in
           print(machine.execute("journalctl -u stalwart --no-pager | tail -120")[1])
 
 
-      def probe(arguments: str) -> dict:
-          """Run the mail client in the VM and return what it printed."""
-          out = machine.succeed(PROBE + " " + arguments)
+      def probe_on(node, arguments: str, mail_host: str = "127.0.0.1") -> dict:
+          """Run the mail client on `node` and return what it printed."""
+          out = node.succeed(f"MAIL_HOST={mail_host} " + PROBE + " " + arguments)
           print(out)
           return json.loads(out)
+
+
+      def probe(arguments: str) -> dict:
+          """Run the mail client on the mail host itself."""
+          return probe_on(machine, arguments)
 
 
       def port_up(port: int) -> str:
@@ -836,11 +860,22 @@ in
           assert stalwart_errors() == first_start, added
 
       with subtest("the submission policy on 587 and the open relay on 25"):
-          # PLAIN is offered only after STARTTLS (upstream's
-          # `local_port != 25 && is_tls`), so before it there is no AUTH at all.
-          plain = probe(f"auth-without-tls --login odoo --password '{PW['odoo']}'")
-          assert "auth" not in plain.get("features", []), plain
-          assert 400 <= plain.get("auth_code", 0) < 600, plain
+          # Upstream's `session.auth.mechanisms` has two branches: PLAIN and
+          # LOGIN only under `local_port != 25 && is_tls`, and the two OAuth
+          # mechanisms under `local_port != 25` alone. So 587 does advertise
+          # AUTH before STARTTLS - with the OAuth mechanisms, which this host
+          # has no issuer for - and a password mechanism is refused outright.
+          # Run 3 of this test is where that came from: the first version
+          # asserted that AUTH is not advertised at all, and Stalwart said
+          # "554 5.7.8 Authentication mechanism not supported" instead.
+          mechanisms = probe(f"auth-mechanisms --login odoo --password '{PW['odoo']}'")
+          assert "starttls" in mechanisms.get("features", []), mechanisms
+          before = mechanisms.get("mechanisms_before_tls", "").lower()
+          after = mechanisms.get("mechanisms_after_tls", "").lower()
+          assert "plain" not in before and "login" not in before, mechanisms
+          assert "plain" in after and "login" in after, mechanisms
+          assert mechanisms.get("auth_code") == 554, mechanisms
+          assert "5.7.8" in mechanisms.get("auth_reply", ""), mechanisms
           wrong = probe("bad-password --login odoo --password not-the-password")
           assert wrong.get("accepted") is False, wrong
           assert wrong.get("code") == 535, wrong
@@ -940,6 +975,35 @@ in
           # nothing new at error level.
           added = [line for line in stalwart_errors() if line not in first_start]
           assert stalwart_errors() == first_start, added
+
+      with subtest("the firewall, seen from another machine"):
+          outside.start()
+          outside.wait_for_unit("multi-user.target")
+          # Exactly the three ports the module opens answer from off-host, and
+          # the two that must not be reachable are not: the management
+          # interface, which is bound on loopback, and PostgreSQL, which holds
+          # the mail. `nc -z` with a timeout, because a blocked port is dropped
+          # rather than refused, so the failure is a timeout.
+          for port in PUBLIC_PORTS:
+              outside.succeed(f"nc -z -w 5 machine {port}")
+          for port in [HTTP_PORT, 5432]:
+              outside.fail(f"nc -z -w 5 machine {port}")
+          # And a real SMTP session from another machine, not just an open port:
+          # the catch-all is accepted and a foreign recipient is not, which is
+          # how mail from the internet will arrive once the MX record exists.
+          remote = probe_on(
+              outside,
+              f"rcpt --sender outsider@example.org --rcpt nobody-at-all@{DOMAIN}",
+              mail_host="machine",
+          )
+          assert remote.get("ehlo") == 250, remote
+          assert remote.get("rcpt_code") == 250, remote
+          remote_relay = probe_on(
+              outside,
+              "rcpt --sender outsider@example.org --rcpt someone@example.net",
+              mail_host="machine",
+          )
+          assert 500 <= remote_relay.get("rcpt_code", 0) < 600, remote_relay
 
       with subtest("what a message from the internet does on 25"):
           # Informational, and deliberately last: an unauthenticated message has
