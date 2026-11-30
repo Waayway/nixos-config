@@ -162,6 +162,36 @@ without a Storage Box to write to. Everything it does and how to restore from it
       restored copy without neutralising it first**: it would send the mail in its queue
       and can take the Peppol registration over from the live database (design §6).
 
+## Monitoring (slice B2.3): the public probes
+
+The probes themselves need nothing from you - the monitor picks up hestia's public site
+and mail ports from the flake (`docs/monitoring.md`). These three do.
+
+- [ ] **Check the monitor's uplink allows outbound 25.** Many consumer connections block
+      it, and then the `mail` probe for `157.90.114.18:25` stays red for good while the
+      port is fine. From the monitor: `nc -vz 157.90.114.18 25`. If it is blocked, say so
+      and the port 25 target comes out again (the 587 and 993 probes are unaffected).
+- [ ] **Healthchecks.io is now at 18 checks of the 20** the free plan allows (16 alert
+      rules plus `homelab-truenas` and `homelab-hestia-backup`, which ping themselves).
+      The next two checks are the last two; after that the plan has to grow or a check
+      has to go.
+- [ ] **Decide what should watch hestia itself** (not just from outside). hestia runs the
+      monitoring agent (`node_exporter` and Alloy) but has no `homelab.lan.address`, so
+      `tools.monitoringTargetsFrom` skips it: the monitor scrapes no metrics from it, it
+      is not a Loki tenant, and its Alloy pushes the journal at `10.0.10.140:3100`, a home
+      LAN address a Hetzner machine cannot reach. So `disk-full`, `failed-unit`, `memory`
+      and `log-budget` do **not** cover hestia today - only the new external probes and
+      the backup's own check do. Three ways out, smallest first:
+      1. accept it, and turn the agent off on hestia (one line) so Alloy stops retrying
+         into a black hole on a 3.8 GB machine;
+      2. point hestia's `homelab.monitoring.serverAddress` at the monitor over the
+         tailnet and give the monitor a scrape target for hestia the same way (needs a
+         Tailscale grant from the monitor to hestia on tcp:9100, and a tailnet address
+         for hestia in the flake - policy, so yours);
+      3. leave the agent on and only ship logs, once (2)'s address exists.
+      Nothing in this branch does any of this: it needs a Tailscale policy change and an
+      address that is yours to hand out.
+
 ## Proposal: how hestia reaches Kanidm (needs a decision)
 
 Today `id.vanwaaij.com` resolves to the home WAN address from hestia and a
