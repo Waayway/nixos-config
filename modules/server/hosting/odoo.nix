@@ -164,11 +164,15 @@ lib.optionalAttrs hostPlatform.isLinux {
         # Virtual memory per worker (see the header): a worker over the soft
         # limit is recycled after its current request, the hard limit is its
         # RLIMIT_AS. Odoo's defaults (2048/2560 MiB) are a bad fit next to a 2 G
-        # cgroup. These two are an estimate, not a measurement: a Python worker
-        # with gevent maps far more address space than it has resident, so they
-        # sit well above the ~0.7 GB of resident memory a worker is expected to
-        # use. Replace them with the measured `vms` of a worker (`ps -o vsz`)
-        # once Odoo runs - too low and every request would recycle its worker.
+        # cgroup. Measured in the VM test (`ps -o vsz`, with auth_oidc,
+        # l10n_nl_tax_statement, report_xlsx and their dependencies loaded -
+        # 52 modules - while /web/login was served): HTTP worker 226 and
+        # 228 MiB, cron worker 226 MiB, the gevent process 194 MiB, the master
+        # 154 MiB, and 273 MiB for the whole cgroup. So the soft limit sits
+        # about five times above a worker on an empty database; that headroom is
+        # deliberate, because Odoo's caches grow with the data and a limit near
+        # the measurement would recycle a worker on every heavier request. The
+        # test prints these numbers on each run, so the margin stays visible.
         limit_memory_soft = 1280 * mib;
         limit_memory_hard = 1536 * mib;
         # PDF invoices and the BTW statement are slower than Odoo's 60/120 s
