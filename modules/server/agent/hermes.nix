@@ -215,6 +215,15 @@ lib.optionalAttrs hostPlatform.isLinux {
           "xurl"
           "youtube-content"
           "obsidian"
+          # macOS-only (this host is Linux) and tools Iris doesn't use: Claude Code does
+          # the coding, kanban handoff review and desktop driving aren't used.
+          "apple-notes"
+          "apple-reminders"
+          "findmy"
+          "imessage"
+          "codex"
+          "computer-use"
+          "sdlc-review"
         ];
       };
 
