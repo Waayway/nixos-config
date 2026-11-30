@@ -85,6 +85,13 @@ in
     inherit (inputs.self) nixosConfigurations;
   };
 
+  # Evaluation check of the backup module on hestia (tests/hestia-backup.nix).
+  checks.x86_64-linux.hestia-backup = import ./tests/hestia-backup.nix {
+    pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+    inherit lib;
+    inherit (inputs.self) nixosConfigurations;
+  };
+
   # VM test of Odoo and PostgreSQL (tests/hestia-odoo-vm.nix); needs KVM.
   checks.x86_64-linux.hestia-odoo-vm =
     inputs.nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest
