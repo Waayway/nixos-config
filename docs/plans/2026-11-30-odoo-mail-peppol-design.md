@@ -250,14 +250,13 @@ Harmless; it only matters if hestia's egress is locked down.
 ```
 
 Nix modules (repo rules: always imported, gated by own option, folder matches
-condition): `modules/server/services/odoo.nix` (`services.odoo`,
-PostgreSQL, addons: OCA `auth_oidc`, `l10n_nl_tax_statement`),
+condition): `modules/server/hosting/odoo.nix` (`services.odoo`,
+PostgreSQL, OCA addons `auth_oidc`, `l10n_nl_tax_statement`, `report_xlsx`),
 `modules/server/hosting/mail.nix` (Stalwart, stores in PostgreSQL, firewall,
 certificate export), `modules/server/hosting/backup.nix`, public entrypoint
 and path denial in `modules/server/hosting/traefik.nix`,
-`homelab.access.odoo.oidc` for the Kanidm client. The Odoo module lives in
-`modules/server/hosting/odoo.nix`. `hosts/servers/hestia.nix` only enables
-options.
+`homelab.access.odoo.oidc` for the Kanidm client. `hosts/servers/hestia.nix`
+only enables options.
 
 Odoo hardening for a public URL: `list_db = False`, `dbfilter` fixed,
 strong `admin_passwd` from opnix, `proxy_mode = true`, database manager
