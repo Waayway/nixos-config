@@ -224,7 +224,7 @@ The order matters, and most of it is not restic's job:
 | The restic round trip over **SFTP to a Storage Box** | **Not run**: the sub-account does not exist yet. The local-repository round trip exercises everything except the SSH transport, which is the shared module's and is in use for the homelab's repositories. |
 | The backup unit itself (timer, Healthchecks pings, `forget --prune`) | **Not run on hestia**: the module is not enabled yet. |
 | Odoo's filestore restore, the DynamicUser ownership dance | **Not run**: it needs a running Odoo (slice A's VM test is still open). |
-| Stalwart's database restore | **Not run**: it needs a running Stalwart (slice B1 never started one). |
+| Stalwart's database restore | **Not run**: it needs a Stalwart to restore *into*. One now runs - the mail VM test (`checks.x86_64-linux.hestia-mail-vm`) starts Stalwart against the `stalwart` database for real - but nothing has loaded a dump back into it. |
 
 So: the data path is proven, the plumbing around it is not. The first real backup and one
 rehearsal are an exit criterion for this work, not an afterthought
