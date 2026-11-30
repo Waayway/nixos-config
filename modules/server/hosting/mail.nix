@@ -747,11 +747,10 @@ lib.optionalAttrs hostPlatform.isLinux {
 
         # The nixpkgs module already sandboxes this unit hard (ProtectSystem
         # strict, MemoryDenyWriteExecute, @system-service minus @privileged, no
-        # capability but CAP_NET_BIND_SERVICE). Only the restart policy is ours:
-        # a Stalwart that cannot reach PostgreSQL exits, and five failures in
-        # five minutes mean something that restarting will not fix.
-        RestartSec = "10s";
+        # capability but CAP_NET_BIND_SERVICE) and restarts it on failure after
+        # five seconds, which is left alone.
       };
+      # Five failures in five minutes mean something restarting will not fix.
       unitConfig = {
         StartLimitBurst = 5;
         StartLimitIntervalSec = 300;

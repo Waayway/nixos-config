@@ -42,6 +42,17 @@
     # Odoo 19 Community, the invoicing system of vanwaaijproductions.com
     # (docs/odoo.md, docs/plans/2026-11-30-odoo-mail-peppol-design.md).
     hosting.odoo.enable = true;
+
+    # Mail for vanwaaijproductions.com: Stalwart on 25, 587 and 993, wired into
+    # Odoo (docs/mail.md). The mailbox list is still an owner decision (Q14), so
+    # only the three mailboxes Odoo needs exist; `hosting.mail.relay` is still
+    # null (Q16), which the module warns about because Hetzner blocks outbound
+    # 25 on this host. Both are in docs/hestia-odoo-mail-owner-tasks.md.
+    hosting.mail = {
+      enable = true;
+      domain = "vanwaaijproductions.com";
+      hostName = "mail.vanwaaijproductions.com";
+    };
   };
 
   config =

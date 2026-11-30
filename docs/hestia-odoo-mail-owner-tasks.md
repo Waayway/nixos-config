@@ -40,6 +40,55 @@ slices append to this file.
       This is also the input for the decision whether orakel can share this host
       (design, section 3.7).
 
+## Mail (slice B1): before the branch is promoted
+
+- [ ] **1Password items `stalwart-admin`, `stalwart-account-catchall`,
+      `stalwart-account-bounce`, `stalwart-account-odoo`**, each with a `password`
+      field (`docs/hestia-odoo-mail-secrets.md`). Without any one of them
+      `opnix-secrets` fails and `stalwart.service` refuses to start, by design.
+- [ ] **Cloudflare A record `mail.vanwaaijproductions.com` to hestia's public IPv4**
+      (DNS-only, never proxied), plus AAAA if hestia's IPv6 address is to be used.
+      It does double duty: it is how mail reaches the host, and it is what lets
+      Traefik obtain the certificate that Stalwart then serves on 587 and 993.
+      Until it exists, Stalwart runs **without a certificate**: port 25 still takes
+      mail in the clear, but submission refuses password authentication and IMAPS
+      fails the handshake.
+- [ ] **rDNS (PTR) for hestia's IPv4 (and IPv6) set to `mail.vanwaaijproductions.com`**
+      in the Hetzner console. Without a matching PTR, Gmail and Outlook reject or
+      spam-file everything this host sends, whatever SPF and DKIM say.
+- [ ] **Decide Q16, the outgoing relay**, and then set `hosting.mail.relay` in
+      `hosts/servers/hestia.nix` and create `stalwart-relay`. Until then the module
+      prints a warning on every build and outgoing mail will queue and expire:
+      Hetzner blocks outbound 25 and 465 on this host (measured 2026-11-30).
+      Needs an account whose sender domain verification covers
+      `vanwaaijproductions.com`.
+- [ ] **File the Hetzner port 25 limit request** once the account is old enough and
+      has a paid invoice (about 2026-12-11 by the design's reckoning, and the limit
+      is per account - see Q17). That is what eventually replaces the relay.
+- [ ] **Answer Q14, the mailbox list**: which human addresses exist (`thijs@`,
+      `info@`, `facturen@`, ...), and which of them are send-only. Today only the
+      three mailboxes Odoo needs exist, and nobody can read mail interactively.
+      `docs/mail.md` shows the three lines a mailbox costs.
+- [ ] Check hestia's Hetzner firewall (if any) lets **25, 587 and 993** in. The
+      NixOS firewall opens exactly those three.
+
+## Mail (slice B1): after the first apply
+
+- [ ] **Publish the DKIM record.** The host generates the key itself at the first
+      start; read the record's value with
+      `sudo cat /var/lib/stalwart/dkim/mail.dns` and add it to Cloudflare as a TXT
+      record on `mail._domainkey.vanwaaijproductions.com`.
+- [ ] The rest of the DNS records (MX, SPF, DMARC, MTA-STS, TLS-RPT, autoconfig) are
+      slice B2's job: it generates the exact list.
+- [ ] **Enter the mail settings in Odoo once** (outgoing server, alias domain,
+      the two incoming servers): `docs/mail.md`, "How Odoo is wired".
+- [ ] **Measure Stalwart's memory** (`systemctl status stalwart`, `systemd-cgtop -m`)
+      and replace the estimate in `hosting.mail.memoryHigh`, as for Odoo.
+- [ ] **Decide the webmail** (the owner dislikes Roundcube, so nothing is installed).
+      `hosting.mail.webmail` exists only to reserve the name and fails the
+      evaluation if set; whatever is chosen gets its own module and its own public
+      site for `webmail.vanwaaijproductions.com`.
+
 ## Proposal: how hestia reaches Kanidm (needs a decision)
 
 Today `id.vanwaaij.com` resolves to the home WAN address from hestia and a
