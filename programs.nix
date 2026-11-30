@@ -71,6 +71,13 @@ in
     inherit (inputs.self) nixosConfigurations darwinConfigurations;
   };
 
+  # Evaluation check of the Odoo module on hestia (tests/hestia-odoo.nix).
+  checks.x86_64-linux.hestia-odoo = import ./tests/hestia-odoo.nix {
+    pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+    inherit lib;
+    inherit (inputs.self) nixosConfigurations;
+  };
+
   # VM test of the monitoring stack (tests/monitoring-vm.nix); needs KVM, so build it on
   # the Linux builder (AGENTS.md).
   checks.x86_64-linux.monitoring-vm =
