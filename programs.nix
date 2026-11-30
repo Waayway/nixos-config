@@ -78,6 +78,16 @@ in
     inherit (inputs.self) nixosConfigurations;
   };
 
+  # VM test of Odoo and PostgreSQL (tests/hestia-odoo-vm.nix); needs KVM.
+  checks.x86_64-linux.hestia-odoo-vm =
+    inputs.nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest
+      (
+        import ./tests/hestia-odoo-vm.nix {
+          pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+          inherit lib tools;
+        }
+      );
+
   # VM test of the monitoring stack (tests/monitoring-vm.nix); needs KVM, so build it on
   # the Linux builder (AGENTS.md).
   checks.x86_64-linux.monitoring-vm =
