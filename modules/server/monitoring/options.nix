@@ -2,6 +2,7 @@
 # and collected flake-wide with `tools.monitoringTargetsFrom`; the monitor VM turns the
 # result into Prometheus scrape targets, Loki tenants and budgets.
 {
+  config,
   lib,
   hostPlatform,
   ...
@@ -12,6 +13,18 @@
       type = lib.types.str;
       default = "10.0.10.140";
       description = "LAN address of the monitor VM; agents push logs there and allow it to scrape their exporters.";
+    };
+    address = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = config.homelab.lan.address;
+      defaultText = lib.literalExpression "config.homelab.lan.address";
+      description = ''
+        Address the monitor VM uses to reach this host: `tools.monitoringTargetsFrom`
+        reads it as the scrape target and as the source the firewall (this host's
+        exporter ports, the monitor's Loki) accepts. Defaults to the LAN address;
+        override with this host's Tailscale IP for a host the monitor can only reach
+        over the tailnet instead of the LAN (hestia: Hetzner Cloud, no LAN).
+      '';
     };
     agent.enable = lib.mkOption {
       type = lib.types.bool;

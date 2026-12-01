@@ -71,6 +71,18 @@
     # docs/hestia-mail-dns.md. There is no public IPv6.
     homelab.monitoring.publicAddress = "157.90.114.18";
 
+    # hestia has no `homelab.lan.address` (Hetzner Cloud, not a Proxmox VM on the LAN),
+    # so it is reached over the tailnet instead (owner decision 2026-11-30, option a):
+    # the monitor scrapes hestia's exporters and accepts hestia's journal push at
+    # hestia's own Tailscale IP, and hestia's firewall and Alloy accept/push to the
+    # monitor's Tailscale IP rather than its LAN address. Both are stable per-node
+    # Tailscale IPs (`tailscale status` on 2026-11-30); a MagicDNS name is not usable
+    # here because the firewall rules below key on addresses, not names. Needs the
+    # Tailscale grants in docs/hestia-odoo-mail-owner-tasks.md before either direction
+    # actually passes traffic.
+    homelab.monitoring.address = "100.122.177.35"; # hestia's own tailnet IP
+    homelab.monitoring.serverAddress = "100.124.151.3"; # the monitor's tailnet IP
+
     # Nightly restic of the Odoo and Stalwart databases, Odoo's filestore and the DKIM
     # key, to a Hetzner Storage Box sub-account of this host's own - never the homelab's
     # (docs/hestia-restore.md). Off until the owner has created that sub-account and its
