@@ -12,7 +12,17 @@ let
   prod = nixosConfigurations.prod.config;
   test = nixosConfigurations.router-test.config;
   router = nixosConfigurations.router.config;
+  hestia = nixosConfigurations.hestia.config;
   atlas = darwinConfigurations.atlas.config;
+  # The tenant list Grafana's Loki data source gets (grafana.nix: `lib.attrNames
+  # cfg.hosts`, and `cfg.hosts` defaults to exactly this) - derived from the flake
+  # itself rather than written out by hand, so a host joining or leaving the list
+  # (hestia, or `iris` before it) can never go stale here the way the literal string
+  # this replaced did.
+  expectedHosts = (import ../tools/monitoringTargetsFrom.nix { inherit lib; }) {
+    inherit nixosConfigurations;
+  };
+  expectedTenants = lib.concatStringsSep "|" (lib.attrNames expectedHosts);
   node = prod.services.prometheus.exporters.node;
   alloy = prod.environment.etc."alloy/config.alloy".text;
   fw = prod.networking.firewall;
@@ -113,6 +123,24 @@ assert router.services.traefik.staticConfigOptions.entryPoints.metrics.address =
 assert router.homelab.monitoring.targets.traefik.port == 8082;
 assert has "--dport 8082" router.networking.firewall.extraCommands;
 assert has "-s 10.0.10.140" router.networking.firewall.extraCommands;
+# hestia: no LAN (Hetzner Cloud VM, not a Proxmox one), reached over the tailnet
+# instead (owner decision 2026-11-30, option a). Its own Tailscale IP is the
+# monitoring address tools.monitoringTargetsFrom now picks up in place of the (null)
+# LAN default, and the monitor's Tailscale IP is what hestia's firewall accepts and
+# its Alloy pushes logs to, in place of the LAN serverAddress every other host uses.
+assert hestia.homelab.lan.address == null;
+assert hestia.homelab.monitoring.agent.enable;
+assert hestia.homelab.monitoring.address == "100.122.177.35";
+assert hestia.homelab.monitoring.serverAddress == "100.124.151.3";
+assert expectedHosts.hestia.address == "100.122.177.35";
+assert lib.elem "100.122.177.35:9100" (targetsOf "node");
+assert lib.elem { host = "hestia"; } (labelsOf "node");
+assert has "-s 100.124.151.3" hestia.networking.firewall.extraCommands;
+assert has "--dport 9100" hestia.networking.firewall.extraCommands;
+assert has ''"hestia"'' hestia.environment.etc."alloy/config.alloy".text;
+assert has "100.124.151.3:3100/loki/api/v1/push" hestia.environment.etc."alloy/config.alloy".text;
+assert has "-s 100.122.177.35" monitor.networking.firewall.extraCommands;
+assert has "-s 100.122.177.35" monitor.networking.firewall.extraStopCommands;
 # a host with the agent off has none of it
 assert !test.services.prometheus.exporters.node.enable;
 assert !test.services.alloy.enable;
@@ -327,7 +355,7 @@ assert ds.loki.type == "loki" && ds.loki.url == "http://127.0.0.1:3100";
 assert ds.loki.jsonData.httpHeaderName1 == "X-Scope-OrgID";
 assert
   ds.loki.secureJsonData.httpHeaderValue1
-  == "$__file{${nixosConfigurations.monitor.pkgs.writeText "loki-tenants" "cache|identity|monitor|nixos-manager|prod|router"}}";
+  == "$__file{${nixosConfigurations.monitor.pkgs.writeText "loki-tenants" expectedTenants}}";
 assert prov.allowUiUpdates == false;
 assert prov.options.path == dashDir;
 assert gs.dashboards.default_home_dashboard_path == "${dashDir}/overview.json";
