@@ -18,9 +18,11 @@
 #      connections are socket connections of its own role;
 #   4. the submission policy - 587 offers no password mechanism before STARTTLS and
 #      refuses AUTH PLAIN outright, offers PLAIN and LOGIN after it, refuses a wrong
-#      password, and an unauthenticated session on 25 may deliver to the domain but
-#      not relay away from it;
-#   5. the catch-all, the exact address and sub-addressing each land in the mailbox
+#      password, and an unauthenticated session on 25 may deliver to a real mailbox
+#      of the domain but not relay away from it;
+#   5. no domain-wide catch-all (owner decision Q19, slice C1): an address nothing
+#      claims is refused at RCPT with a 5xx, by the SMTP reply code and not just a
+#      failure, while an exact address and sub-addressing still land in the mailbox
 #      the module intends;
 #   6. must-match-sender - the submission account may use another local address as
 #      its envelope sender and an ordinary mailbox may not;
@@ -879,18 +881,43 @@ in
           wrong = probe("bad-password --login odoo --password not-the-password")
           assert wrong.get("accepted") is False, wrong
           assert wrong.get("code") == 535, wrong
-          # Unauthenticated on 25: the domain's own mail is taken (that is the
-          # catch-all at RCPT time), another domain's is not.
-          local = probe(f"rcpt --sender outsider@example.org --rcpt nobody-at-all@{DOMAIN}")
+          # Unauthenticated on 25: a real mailbox of the domain is taken,
+          # another domain's is not (no open relay). An address nothing
+          # claims is its own subtest below (Q19: no domain-wide catch-all).
+          local = probe(f"rcpt --sender outsider@example.org --rcpt bounce@{DOMAIN}")
           assert local.get("mail_code") == 250, local
           assert local.get("rcpt_code") == 250, local
           relay = probe("rcpt --sender outsider@example.org --rcpt someone@example.net")
           assert relay.get("mail_code") == 250, relay
           assert 500 <= relay.get("rcpt_code", 0) < 600, relay
 
-      with subtest("the catch-all, the exact address and sub-addressing"):
+      with subtest(
+          "an address nobody claims is refused at RCPT with a 5xx; exact addresses and sub-addressing still deliver"
+      ):
+          # Q19 (slice C1): Odoo's default addressing has no domain-wide
+          # catch-all, so spam to an invented local part must be refused, not
+          # silently accepted and dropped. Checked on both channels an
+          # unclaimed address could arrive on: unauthenticated on 25 (how real
+          # spam arrives) and authenticated submission on 587 (the same
+          # directory lookup - crates/smtp/src/inbound/rcpt.rs runs it before
+          # any relay/authentication check - so the channel must not matter).
+          unclaimed_25 = probe(f"rcpt --sender outsider@example.org --rcpt nobody-at-all@{DOMAIN}")
+          assert unclaimed_25.get("mail_code") == 250, unclaimed_25
+          assert unclaimed_25.get("rcpt_code") == 550, unclaimed_25
+          assert "5.1.2" in unclaimed_25.get("rcpt_reply", ""), unclaimed_25
+
+          unclaimed_submit = probe(
+              f"submit --login odoo --password '{PW['odoo']}'"
+              f" --sender odoo@{DOMAIN} --rcpt nobody-at-all@{DOMAIN} --subject probe-unclaimed"
+          )
+          assert unclaimed_submit.get("sent") is False, unclaimed_submit
+          refused = unclaimed_submit.get("refused", {})
+          assert f"nobody-at-all@{DOMAIN}" in refused, unclaimed_submit
+          refused_code, refused_reply = refused[f"nobody-at-all@{DOMAIN}"]
+          assert refused_code == 550, unclaimed_submit
+          assert "5.1.2" in refused_reply, unclaimed_submit
+
           routes = {
-              "probe-unknown-address": f"nobody-at-all@{DOMAIN}",
               "probe-subaddressed": f"catchall+invoices@{DOMAIN}",
               "probe-exact-bounce": f"bounce@{DOMAIN}",
           }
@@ -901,7 +928,6 @@ in
               )
               assert sent.get("sent") is True, (token, sent)
           for login, token in (
-              ("catchall", "probe-unknown-address"),
               ("catchall", "probe-subaddressed"),
               ("bounce", "probe-exact-bounce"),
           ):
@@ -910,11 +936,7 @@ in
                   f" --subject {token} --expect 1",
                   timeout=120,
               )
-          # The exact address wins over the catch-all, in both directions.
-          wrong_box = probe(
-              f"find --login bounce --password '{PW['bounce']}' --subject probe-unknown-address"
-          )
-          assert wrong_box.get("count") == 0, wrong_box
+          # Sub-addressing lands in the plain mailbox and nowhere else.
           wrong_box = probe(
               f"find --login catchall --password '{PW['catchall']}' --subject probe-exact-bounce"
           )
@@ -988,16 +1010,23 @@ in
               outside.succeed(f"nc -z -w 5 machine {port}")
           for port in [HTTP_PORT, 5432]:
               outside.fail(f"nc -z -w 5 machine {port}")
-          # And a real SMTP session from another machine, not just an open port:
-          # the catch-all is accepted and a foreign recipient is not, which is
-          # how mail from the internet will arrive once the MX record exists.
+          # And a real SMTP session from another machine, not just an open
+          # port: a real mailbox is accepted, an address nothing claims and a
+          # foreign recipient are both refused - which is how mail from the
+          # internet will arrive once the MX record exists.
           remote = probe_on(
               outside,
-              f"rcpt --sender outsider@example.org --rcpt nobody-at-all@{DOMAIN}",
+              f"rcpt --sender outsider@example.org --rcpt bounce@{DOMAIN}",
               mail_host="machine",
           )
           assert remote.get("ehlo") == 250, remote
           assert remote.get("rcpt_code") == 250, remote
+          remote_unclaimed = probe_on(
+              outside,
+              f"rcpt --sender outsider@example.org --rcpt nobody-at-all@{DOMAIN}",
+              mail_host="machine",
+          )
+          assert remote_unclaimed.get("rcpt_code") == 550, remote_unclaimed
           remote_relay = probe_on(
               outside,
               "rcpt --sender outsider@example.org --rcpt someone@example.net",
@@ -1014,7 +1043,7 @@ in
               f"send-25 --sender outsider@example.org --rcpt catchall@{DOMAIN}"
               " --subject probe-from-the-internet"
           )
-          print(f"an unauthenticated message for the catch-all: {inbound}")
+          print(f"an unauthenticated message for catchall@: {inbound}")
           if inbound.get("sent") is True:
               machine.wait_until_succeeds(
                   PROBE + f" find --login catchall --password '{PW['catchall']}'"
