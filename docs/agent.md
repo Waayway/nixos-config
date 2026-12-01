@@ -314,6 +314,18 @@ sudo -u hermes -i claude                          # Claude plan: open the URL, p
 The tokens live in `/var/lib/hermes` (`.hermes/auth.json`, `.claude/`), refresh
 themselves, and are in the nightly backup. They are not in 1Password.
 
+### agy (Antigravity CLI), as the `iris` login
+
+`agy` (`pkgs/agy`) is for Thijs's own interactive use over SSH as `iris`, not for the
+`hermes` service: Google only allows a consumer Antigravity login inside its own client.
+Run `agy`, open the printed URL, paste the code back. It keeps the token only in a Secret
+Service keyring, which `modules/server/agent/keyring.nix` provides: gnome-keyring as a user
+unit (`agy-keyring`) of the login user, unlocked with a random password in
+`~/.local/share/agy-keyring/password` (0600). That password protects nothing from the user
+itself; it only lets the keyring unlock without a PAM login. To reset the login, delete
+`~/.local/share/keyrings` and `~/.local/share/agy-keyring` as `iris`, restart
+`agy-keyring`, and sign in again. VM test: `checks.x86_64-linux.agent-keyring-vm`.
+
 ## Secrets (1Password Homelab, through opnix)
 
 | Item | Field | Use |

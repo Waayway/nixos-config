@@ -81,4 +81,14 @@ in
           inherit lib tools;
         }
       );
+
+  # VM test of the agy keyring on iris (tests/agent-keyring-vm.nix); needs KVM.
+  checks.x86_64-linux.agent-keyring-vm =
+    inputs.nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest
+      (
+        import ./tests/agent-keyring-vm.nix {
+          pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+          inherit lib;
+        }
+      );
 }
