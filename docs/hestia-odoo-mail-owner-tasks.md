@@ -43,7 +43,8 @@ slices append to this file.
 ## Mail (slice B1): before the branch is promoted
 
 - [ ] **1Password items `stalwart-admin`, `stalwart-account-catchall`,
-      `stalwart-account-bounce`, `stalwart-account-odoo`**, each with a `password`
+      `stalwart-account-bounce`, `stalwart-account-odoo`, `stalwart-account-thijs`,
+      `stalwart-account-noreply`**, each with a `password`
       field (`docs/hestia-odoo-mail-secrets.md`). Without any one of them
       `opnix-secrets` fails and `stalwart.service` refuses to start, by design.
 - [ ] **Cloudflare A record `mail.vanwaaijproductions.com` to hestia's public IPv4**
@@ -65,10 +66,11 @@ slices append to this file.
 - [ ] **File the Hetzner port 25 limit request** once the account is old enough and
       has a paid invoice (about 2026-12-11 by the design's reckoning, and the limit
       is per account - see Q17). That is what eventually replaces the relay.
-- [ ] **Answer Q14, the mailbox list**: which human addresses exist (`thijs@`,
-      `info@`, `facturen@`, ...), and which of them are send-only. Today only the
-      three mailboxes Odoo needs exist, and nobody can read mail interactively.
-      `docs/mail.md` shows the three lines a mailbox costs.
+- [x] **Q14, the mailbox list (answered 2026-11-30):** `thijs@` (the owner's own
+      mailbox) and `noreply@` (the submission login for the owner's web apps; send
+      only, nobody reads it), next to the three Odoo needs. Nobody can read mail in a
+      client until a webmail or mail client is chosen (Q18): `thijs` can already sign
+      in over IMAP on 993.
 - [ ] Check hestia's Hetzner firewall (if any) lets **25, 587 and 993** in. The
       NixOS firewall opens exactly those three.
 

@@ -348,7 +348,8 @@ Two details worth knowing:
 
 ### Adding a mailbox
 
-Three steps. (The mailbox list itself is still owner decision Q14.)
+Three steps. (The owner's mailboxes, `thijs` and `noreply`, are already declared in
+`hosts/servers/hestia.nix`; this is the recipe for the next one.)
 
 1. In `hosts/servers/hestia.nix`:
 

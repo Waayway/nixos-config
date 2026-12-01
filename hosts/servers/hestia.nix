@@ -44,14 +44,25 @@
     hosting.odoo.enable = true;
 
     # Mail for vanwaaijproductions.com: Stalwart on 25, 587 and 993, wired into
-    # Odoo (docs/mail.md). The mailbox list is still an owner decision (Q14), so
-    # only the three mailboxes Odoo needs exist; `hosting.mail.relay` is still
-    # null (Q16), which the module warns about because Hetzner blocks outbound
-    # 25 on this host. Both are in docs/hestia-odoo-mail-owner-tasks.md.
+    # Odoo (docs/mail.md). Mailboxes (Q14): the three Odoo needs (catchall, bounce,
+    # odoo) plus `thijs` and `noreply`. `noreply` is the submission login for the
+    # owner's web apps (587, STARTTLS); nobody reads its mailbox.
+    # `hosting.mail.relay` is still null (Q16), which the module warns about because
+    # Hetzner blocks outbound 25 on this host. The open items are in
+    # docs/hestia-odoo-mail-owner-tasks.md.
     hosting.mail = {
       enable = true;
       domain = "vanwaaijproductions.com";
       hostName = "mail.vanwaaijproductions.com";
+      accounts = {
+        thijs = {
+          description = "Thijs";
+          admin = true;
+        };
+        noreply = {
+          description = "Outgoing mail of the owner's web apps";
+        };
+      };
     };
 
     # The public IPv4 Hetzner gave this server, written down once: the monitor's probe

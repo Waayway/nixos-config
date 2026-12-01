@@ -41,6 +41,8 @@ than letting an account keep an empty password).
 | `stalwart-account-catchall` | `password` | Password of the `catchall@vanwaaijproductions.com` mailbox, which also receives every address of the domain that no other mailbox claims. Odoo signs in with it over IMAP. | Owner, before the first apply | `stalwart.service` (`mailAccountCatchall`), and typed into Odoo once |
 | `stalwart-account-bounce` | `password` | Password of the `bounce@vanwaaijproductions.com` mailbox (delivery failures). Odoo signs in with it over IMAP. | Owner, before the first apply | `stalwart.service` (`mailAccountBounce`), and typed into Odoo once |
 | `stalwart-account-odoo` | `password` | Password of the `odoo@vanwaaijproductions.com` submission account, which Odoo authenticates with on port 587. Nothing reads its mailbox. | Owner, before the first apply | `stalwart.service` (`mailAccountOdoo`), and typed into Odoo once |
+| `stalwart-account-thijs` | `password` | Password of the `thijs@vanwaaijproductions.com` mailbox (the owner's own). Mail clients and webmail sign in with the login `thijs`. | Owner, before the first apply | `stalwart.service` (`mailAccountThijs`) |
+| `stalwart-account-noreply` | `password` | Password of the `noreply@vanwaaijproductions.com` submission login for the owner's web apps (587, STARTTLS, login `noreply`). Nobody reads its mailbox. | Owner, before the first apply | `stalwart.service` (`mailAccountNoreply`), and each web app's SMTP settings |
 | `stalwart-relay` | `password` | Password of the outgoing relay account (owner decision Q16). **Only needed once `hosting.mail.relay` is set**; until then the item may not exist. | Owner, when the relay is chosen | `stalwart.service` (`mailRelayPassword`) |
 
 ```sh
