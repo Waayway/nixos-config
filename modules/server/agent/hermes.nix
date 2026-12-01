@@ -62,6 +62,7 @@ lib.optionalAttrs hostPlatform.isLinux {
     # Make the coding tools available to ordinary shells as well as the service.
     environment.systemPackages = [
       pkgs._1password-cli
+      pkgs.agy
       pkgs.acpx
       pkgs.claude-agent-acp
       acpxClaude
@@ -244,6 +245,7 @@ lib.optionalAttrs hostPlatform.isLinux {
       extraPackages = with pkgs; [
         claude-code
         codex
+        agy
         _1password-cli
         git
         gh

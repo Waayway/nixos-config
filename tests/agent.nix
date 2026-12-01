@@ -228,6 +228,7 @@ assert lib.all (n: secrets ? ${n}) [
 assert lib.all (n: lib.any (p: lib.getName p == n) h.extraPackages) [
   "claude-code"
   "codex"
+  "agy"
   "git"
   "gh"
   "jq"
@@ -239,6 +240,7 @@ assert lib.all (n: lib.any (p: lib.getName p == n) h.extraPackages) [
 # ACP tools are available to both the gateway and ordinary shells, only on Iris.
 assert lib.all (n: lib.any (p: lib.getName p == n) iris.environment.systemPackages) [
   "acpx"
+  "agy"
   "claude-agent-acp"
   "acpx-claude"
 ];

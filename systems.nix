@@ -14,6 +14,7 @@ let
   overlays = [
     (final: _prev: {
       acpx = final.callPackage ./pkgs/acpx/package.nix { };
+      agy = final.callPackage ./pkgs/agy/package.nix { };
       kokoro-tts-server = final.callPackage ./pkgs/kokoro-tts/package.nix { };
     })
   ];
