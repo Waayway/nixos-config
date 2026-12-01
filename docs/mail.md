@@ -319,32 +319,50 @@ provisioning step over the management API) is not necessary. Consequences:
   `mail: credential … is missing or empty; refusing to start with an unset
   password` and leaves the running service alone.
 
-The three accounts this module creates for Odoo:
+The three accounts this module creates for Odoo, Odoo's documented default
+addressing for 19.0 (inbound docs):
 
 | Login | Address | What it is |
 |---|---|---|
-| `catchall` | `catchall@vanwaaijproductions.com` **and `@vanwaaijproductions.com`** | The catch-all. Mail for any address of the domain that no other mailbox claims lands here, which is how replies to Odoo's invoice aliases arrive. Odoo fetches it over IMAP. |
+| `catchall` | `catchall@vanwaaijproductions.com` | The reply address Odoo puts on outgoing mail, and the mailbox any declared Odoo alias (below) is delivered to. Odoo fetches it over IMAP. |
 | `bounce` | `bounce@vanwaaijproductions.com` | Delivery failures. Odoo fetches it over IMAP. |
 | `odoo` | `odoo@vanwaaijproductions.com` | The submission account, for outgoing mail on 587. Nothing reads its mailbox. |
 
 Two details worth knowing:
 
-- The catch-all is the bare alias `@vanwaaijproductions.com`: an unknown recipient
-  is looked up a second time as `@<its domain>` [src: `to_catch_all` in
-  `crates/common/src/addresses.rs`; `session.rcpt.catch-all` defaults to enabled].
-  An exact address always wins over it, which is why `bounce@` still goes to the
-  `bounce` mailbox. Sub-addressing (`name+tag@`) is on by default too, and falls
-  back to `name@`.
-- The same `@domain` entry would also let that account send from any address of
-  the domain [src: `crates/smtp/src/inbound/mail.rs`: `e.starts_with('@') &&
-  address_lcase.ends_with(e)`], and the two cannot be separated, so **at most one
-  account may be the catch-all** (the directory maps an address to the first
-  principal that claims it, so a second one would silently receive nothing). The
-  module asserts it.
+- **There is no domain-wide catch-all.** Odoo's default addressing does not
+  have one: only `catchall@`, `bounce@` and whatever is explicitly declared
+  as an alias are addresses of this domain. An address that matches neither a
+  mailbox nor an alias is refused at RCPT time with `550 5.1.2 Mailbox does
+  not exist.` [src: `crates/smtp/src/inbound/rcpt.rs`, `RcptType::Invalid`].
+  Mechanically, Stalwart's own catch-all lookup stays on at its default
+  (`session.rcpt.catch-all`): an unmatched address is retried once as
+  `@<its domain>` [src: `to_catch_all`/`rcpt` in
+  `crates/common/src/addresses.rs`], but since no principal claims that bare
+  address either, the retry fails too and the recipient is refused - so
+  nothing here has to turn that lookup off, only no principal may ever claim
+  the wildcard. Sub-addressing (`name+tag@`) stays on and falls back to
+  `name@`, as before.
 - Odoo needs to send with envelope senders it does not own, so the `odoo` account
   is exempted from `session.auth.must-match-sender` by login, and nothing else is
   [src: `authenticated_as` is the principal's name,
   `crates/smtp/src/inbound/auth.rs`].
+
+### Adding an Odoo alias
+
+Only needed when the owner creates an alias in Odoo that should be reachable
+from the outside (for example `invoices@`, Settings > Technical > Email >
+Aliases). Declare it as an `aliases` entry of `catchall`, the mailbox Odoo
+reads, in `hosts/servers/hestia.nix`:
+
+```nix
+hosting.mail.accounts.catchall.aliases = [ "invoices@vanwaaijproductions.com" ];
+```
+
+Apply, and mail to `invoices@` is delivered into the `catchall` mailbox
+beside `catchall@` itself. Until this is done for a given alias, mail to it
+is refused at RCPT with the same 5xx as any other address nothing claims -
+there is no wildcard to catch it.
 
 ### Adding a mailbox
 
@@ -446,7 +464,7 @@ matches. [unverified]
 | Name | `vanwaaijproductions.com` | |
 | Bounce Alias | `bounce` | Odoo's default [src]; gives `bounce@vanwaaijproductions.com`, which is the `bounce` mailbox |
 | Catchall Alias | `catchall` | Odoo's default [src]; gives `catchall@vanwaaijproductions.com`, which is the `catchall` mailbox |
-| Default From Alias | `notifications` | Odoo's default [src]. It needs no mailbox: the catch-all receives anything sent to it, and the `odoo` account is allowed to send as it |
+| Default From Alias | `notifications` | Odoo's default [src], used only as an envelope sender (the `odoo` account is allowed to send as it). It is **not** one of this module's mailboxes or aliases: a reply to `notifications@` is refused at RCPT with a 5xx, same as any address nothing claims. Add `notifications` to `catchall`'s `aliases` first if replies to it should go anywhere. |
 
 The company must use this alias domain (`res.company.alias_domain_id`), which the
 Companies form offers once the record exists.
@@ -517,9 +535,9 @@ workstation with `nix run nixpkgs#swaks -- …`, or use `openssl s_client` as be
 
 | # | Test | Expected |
 |---|---|---|
-| 1 | `swaks --to catchall@vanwaaijproductions.com --server 127.0.0.1:25` from the host | accepted, and the message appears for the `catchall` account. The RCPT half is [vm] (`250 2.1.5 OK` for an unknown local address, from loopback and from another machine). The DATA half is **not**, and the VM says why it cannot be: every DNS-dependent check on an unauthenticated session blocks for 15 seconds on a resolver that is not there - measured, SPF-EHLO, SPF-From and DMARC in turn, 277s → 292s → 307s → 322s - so the client gave up before Stalwart answered. On hestia, with a resolver, this is the test to run first |
+| 1 | `swaks --to catchall@vanwaaijproductions.com --server 127.0.0.1:25` from the host | accepted, and the message appears for the `catchall` account. The RCPT half is [vm] (`250 2.1.5 OK` for this exact address, from loopback and from another machine). The DATA half is **not**, and the VM says why it cannot be: every DNS-dependent check on an unauthenticated session blocks for 15 seconds on a resolver that is not there - measured, SPF-EHLO, SPF-From and DMARC in turn, 277s → 292s → 307s → 322s - so the client gave up before Stalwart answered. On hestia, with a resolver, this is the test to run first |
 | 2 | Send from an outside address (a personal Gmail) to `thijs@vanwaaijproductions.com` | accepted on 25 once the MX record exists (slice B2); until then test with port 25 directly. EHLO must be an FQDN - `session.ehlo.reject-non-fqdn` is true on port 25, and a name without a dot is answered `550 5.5.0 Invalid EHLO domain` [src; the VM test hands its client an FQDN EHLO name for exactly this reason, so it never saw the 550] |
-| 3 | Send to `nobody-at-all@vanwaaijproductions.com` | lands in the `catchall` mailbox, not rejected [vm] |
+| 3 | Send to `nobody-at-all@vanwaaijproductions.com` | **refused** at RCPT, `550 5.1.2 Mailbox does not exist.` - there is no catch-all to land in [vm, from loopback and from another machine] |
 | 4 | Submission without TLS: `swaks --server mail…:587 --auth PLAIN` without `--tls` | **refused**, `554 5.7.8 Authentication mechanism not supported` - and note that `AUTH` *is* advertised there, with OAUTHBEARER and XOAUTH2 only [vm] |
 | 5 | Submission with STARTTLS and the `odoo` credentials | accepted, `235` [vm] |
 | 6 | Submission with a wrong password | refused, `535 5.7.8 Authentication credentials invalid`, and three failures in a row throttle the session [vm for the first, src for the throttle] |
@@ -540,8 +558,9 @@ macro error and no error-level event at all other than the first start's four AS
 downloads; the `memory` directory serves IMAP on 993 and takes delivery on 587;
 the stores are created in PostgreSQL over the unix socket under
 `ProtectSystem=strict` (four socket connections of the `stalwart` role, against a
-pool limit of 8); the catch-all, the exact address and `+tag` sub-addressing each
-land in the intended mailbox and in no other; `must-match-sender` lets only the
+pool limit of 8); an address nothing claims is refused at RCPT with a 5xx, while
+an exact address and `+tag` sub-addressing each land in the intended mailbox and
+in no other; `must-match-sender` lets only the
 `odoo` login use another local address (`501 5.5.4` for anyone else); the DKIM
 record beside the key is byte-for-byte the public half of it and submitted mail
 carries `DKIM-Signature: … s=mail; d=vanwaaijproductions.com`; no password is in
@@ -571,6 +590,12 @@ is the right order of magnitude rather than a guess.
   outbound 25 on this host: the module prints a warning saying so, and outgoing
   mail would queue and expire. With it, every non-local recipient goes to the
   relay with STARTTLS **required** and no downgrade path.
+
+  `hosting.mail.outbound25Open` silences that one warning once the owner has
+  had Hetzner lift the limit and has checked it from hestia itself - it is
+  still `false` in `hosts/servers/hestia.nix` today, so the warning still
+  shows. It changes nothing else: with `relay` null, direct delivery to a
+  recipient's MX is Stalwart's own default either way, limit lifted or not.
 
   Two things to know before picking one. Stalwart verifies the relay's
   certificate against **compiled-in webpki roots**, not against the system trust

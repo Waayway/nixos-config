@@ -106,24 +106,26 @@ let
     }
     // lib.optionalAttrs (cfg.relay != null) { ${relaySecret} = secretPaths.${relaySecret}; };
 
-  catchAllAddress = "@${cfg.domain}";
-
   # The logins that may use any address of the domain as the envelope sender.
   sendAsAny = lib.attrNames (lib.filterAttrs (_: a: a.sendAsAnyLocalAddress) cfg.accounts);
 
-  # `principals.<id>.email`: the first entry is the primary address, the others
-  # are aliases. A catch-all is an alias of the bare form `@domain`: an unknown
-  # recipient is looked up again as `@<its domain>`
-  # (crates/common/src/addresses.rs, `to_catch_all`), and the same entry lets
-  # the account send from every address of the domain
-  # (crates/smtp/src/inbound/mail.rs: `e.starts_with('@') &&
-  # address_lcase.ends_with(e)`).
+  # `principals.<id>.email`: the first entry is the primary address, the
+  # others are aliases. No account carries the bare wildcard `@domain`: Odoo's
+  # documented default addressing has no domain-wide catch-all, so an address
+  # that matches no principal's address or alias is refused at RCPT time.
+  # Stalwart's own catch-all lookup (`session.rcpt.catch-all`, on by default)
+  # retries an unmatched address as `@<its domain>`
+  # (crates/common/src/addresses.rs, `to_catch_all`/`rcpt`), finds no principal
+  # with that address either, and the directory returns `RcptType::Invalid` -
+  # which `crates/smtp/src/inbound/rcpt.rs` answers
+  # `550 5.1.2 Mailbox does not exist.`. So the refusal needs no extra setting
+  # here, only the absence of a wildcard principal.
   principals = lib.mapAttrs (
     login: a:
     {
       name = login;
       class = if a.admin then "admin" else "individual";
-      email = [ a.address ] ++ a.aliases ++ lib.optional a.catchAll catchAllAddress;
+      email = [ a.address ] ++ a.aliases;
       secret = [ (secretMacro (accountSecret login)) ];
     }
     // lib.optionalAttrs (a.description != null) { description = a.description; }
@@ -287,17 +289,11 @@ let
           type = lib.types.listOf lib.types.str;
           default = [ ];
           example = [ "info@example.org" ];
-          description = "Further addresses delivered to this mailbox, which it may also send from.";
-        };
-        catchAll = lib.mkOption {
-          type = lib.types.bool;
-          default = false;
           description = ''
-            Deliver mail for every address of `hosting.mail.domain` that no
-            other mailbox claims to this one. In Stalwart that is the alias
-            `@<domain>`, and the same entry also lets this account send from
-            any address of the domain, which cannot be separated: at most one
-            mailbox may have it.
+            Further addresses delivered to this mailbox, which it may also
+            send from. This is how an Odoo alias (for example `invoices@`) is
+            added once the owner creates it in Odoo: declare it as an alias
+            of `catchall`, the mailbox Odoo reads (`docs/mail.md`).
           '';
         };
         sendAsAnyLocalAddress = lib.mkOption {
@@ -433,6 +429,19 @@ lib.optionalAttrs hostPlatform.isLinux {
       '';
     };
 
+    outbound25Open = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        The owner has had Hetzner lift the outbound port 25 limit for this
+        host and checked it from hestia itself. Only silences the module's
+        "no relay, Hetzner blocks 25" warning when `relay` is null; it does
+        not change anything Stalwart is given - direct delivery to other
+        domains' MX is Stalwart's own default whenever `relay` is null,
+        whether or not the limit is actually lifted.
+      '';
+    };
+
     webmail = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -520,23 +529,15 @@ lib.optionalAttrs hostPlatform.isLinux {
           ${lib.concatStringsSep ", " (lib.attrNames cfg.accounts)}.
         '';
       }
-      {
-        assertion = lib.length (lib.attrNames (lib.filterAttrs (_: a: a.catchAll) cfg.accounts)) <= 1;
-        message = ''
-          hosting.mail.accounts: at most one mailbox may set catchAll. Stalwart's
-          directory maps an address to the first principal that claims it
-          (crates/directory/src/backend/memory/lookup.rs, `email_to_id`), so a
-          second catch-all would silently never receive anything.
-        '';
-      }
     ];
 
-    warnings = lib.optional (cfg.relay == null) ''
+    warnings = lib.optional (cfg.relay == null && !cfg.outbound25Open) ''
       hosting.mail.relay is null, so Stalwart delivers to other domains itself,
       over port 25. Hetzner blocks outbound 25 and 465 on hestia (measured
       2026-11-30, design section 3.5), so outgoing mail will sit in the queue
-      until it expires. Set hosting.mail.relay (owner decision Q16) or get the
-      port 25 limit lifted first - docs/hestia-odoo-mail-owner-tasks.md.
+      until it expires. Set hosting.mail.relay (owner decision Q16), or set
+      hosting.mail.outbound25Open once Hetzner has actually lifted the limit -
+      docs/hestia-odoo-mail-owner-tasks.md.
     '';
 
     # The mailboxes Odoo needs. They are ordinary accounts on purpose: one
@@ -545,8 +546,10 @@ lib.optionalAttrs hostPlatform.isLinux {
     # without mkForce.
     hosting.mail.accounts = {
       catchall = {
-        catchAll = lib.mkDefault true;
-        description = lib.mkDefault "Odoo's catch-all: replies to invoice aliases, fetched over IMAP";
+        description = lib.mkDefault ''
+          Odoo's reply address (catchall@<domain>): invoice-alias replies
+          land here once the owner declares the alias, fetched over IMAP
+        '';
       };
       bounce = {
         description = lib.mkDefault "Odoo's bounce mailbox: delivery failures, fetched over IMAP";

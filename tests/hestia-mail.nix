@@ -17,11 +17,14 @@
 # PostgreSQL and Odoo together cannot ask for more connections than PostgreSQL
 # allows; the OOM killer reaches for Odoo before the mail server and for the
 # mail server before the database; the DKIM signature is named the way
-# Stalwart's own signing expression builds the name; exactly one mailbox is the
-# catch-all and it is the one Odoo reads; a relay, when there is one, requires
-# STARTTLS and keeps its password out of the store; and dropping the public
-# ingress, or asking for the webmail that does not exist yet, fails the
-# evaluation. On iris: no units, no ports, no secrets, no accounts.
+# Stalwart's own signing expression builds the name; no mailbox claims the
+# domain-wide wildcard address (Odoo's default addressing has no catch-all);
+# the "Hetzner blocks port 25" warning exists exactly when there is no relay
+# and the owner has not confirmed the limit is lifted; a relay, when there is
+# one, requires STARTTLS and keeps its password out of the store; and
+# dropping the public ingress, or asking for the webmail that does not exist
+# yet, fails the evaluation. On iris: no units, no ports, no secrets, no
+# accounts.
 #
 # The asserts run at evaluation: `nix eval .#checks.x86_64-linux.hestia-mail.drvPath`.
 # It deliberately does not `builtins.readFile` the rendered configuration: a
@@ -93,7 +96,6 @@ let
 
   principals = set.directory.${set.storage.directory}.principals;
   accountMacros = map (login: lib.head principals.${login}.secret) (lib.attrNames cfg.accounts);
-  catchAlls = lib.filterAttrs (_: a: a.catchAll) cfg.accounts;
   sendAsAny = lib.filterAttrs (_: a: a.sendAsAnyLocalAddress) cfg.accounts;
   stores = set.store;
   storageSelectors = [
@@ -114,6 +116,10 @@ let
   ];
   relaySet = relayed.services.stalwart.settings;
 
+  # A host with no relay but the owner has had the outbound port 25 limit
+  # lifted: the warning has to disappear and nothing else may change.
+  openPort25 = extend [ { hosting.mail.outbound25Open = true; } ];
+
   off = nixosConfigurations.iris.config;
 in
 # hestia: the module is on and the whole configuration's assertions hold
@@ -121,9 +127,19 @@ assert cfg.enable;
 assert stalwart.enable;
 assert lib.all (a: a.assertion) hestia.assertions;
 assert hestia.hosting.traefik.public.enable;
-# the null relay is a warning, not an error: outgoing mail cannot work yet
+# the null relay is a warning, not an error: outgoing mail cannot work yet.
+# The warning exists exactly when there is no relay and the owner has not
+# confirmed the port 25 limit is lifted - a relationship, so a host that sets
+# either half stops tripping it.
 assert cfg.relay == null;
-assert lib.any (w: lib.hasInfix "hosting.mail.relay" w) hestia.warnings;
+assert cfg.outbound25Open == false;
+assert
+  (lib.any (w: lib.hasInfix "hosting.mail.relay" w) hestia.warnings)
+  == (cfg.relay == null && !cfg.outbound25Open);
+# outbound25Open silences the warning and changes nothing else Stalwart is given
+assert !(lib.any (w: lib.hasInfix "hosting.mail.relay" w) openPort25.warnings);
+assert openPort25.hosting.mail.relay == null;
+assert openPort25.services.stalwart.settings == set;
 
 # the firewall and the listeners agree, in both directions
 assert publicPorts != [ ];
@@ -165,12 +181,14 @@ assert lib.all (n: lib.length (lib.filter (s: credentialOf s == n) macros) == 1)
 assert lib.hasPrefix "%{file:" set.authentication.fallback-admin.secret;
 assert set.authentication.fallback-admin.user != "";
 
-# the accounts: exactly one catch-all, which is the mailbox Odoo reads, and the
-# catch-all is the bare-domain alias Stalwart looks an unknown recipient up as
+# the accounts: no principal claims a wildcard address. Odoo's default
+# addressing has no domain-wide catch-all, so an address nothing claims falls
+# through Stalwart's own catch-all lookup (which retries "@<domain>") to no
+# match at all, and the module must not need to configure a wildcard anywhere
+# to get that.
 assert lib.attrNames principals == lib.attrNames cfg.accounts;
-assert lib.length (lib.attrNames catchAlls) == 1;
-assert lib.all (login: lib.elem "@${cfg.domain}" principals.${login}.email) (
-  lib.attrNames catchAlls
+assert lib.all (login: !(lib.any (e: lib.hasPrefix "@" e) principals.${login}.email)) (
+  lib.attrNames cfg.accounts
 );
 assert lib.all (login: lib.head principals.${login}.email == cfg.accounts.${login}.address) (
   lib.attrNames cfg.accounts
@@ -186,10 +204,6 @@ assert lib.all (
   ) set.session.auth.must-match-sender
 ) (lib.attrNames sendAsAny);
 assert lib.any (c: (c."else" or "") == "true") set.session.auth.must-match-sender;
-# and the accounts that are not the catch-all do not claim the whole domain
-assert lib.all (login: !(lib.elem "@${cfg.domain}" principals.${login}.email)) (
-  lib.attrNames (removeAttrs cfg.accounts (lib.attrNames catchAlls))
-);
 
 # the public site: it points at the loopback HTTP listener, carries the mail
 # host's name and serves nothing to the internet
@@ -318,7 +332,8 @@ assert
     (extend [ { hosting.traefik.public.enable = lib.mkForce false; } ]).system.build.toplevel.drvPath
   );
 assert !(ok (extend [ { hosting.mail.webmail = "roundcube"; } ]).system.build.toplevel.drvPath);
-# a second catch-all would silently never receive anything, so it is refused
+# catchAll no longer exists as an option: setting it is a type error, which is
+# the strongest proof the module cannot be made to create a wildcard account
 assert
   !(ok (extend [ { hosting.mail.accounts.extra.catchAll = true; } ]).system.build.toplevel.drvPath);
 # and so is a login that cannot become a camelCase opnix name
