@@ -13,7 +13,7 @@
       cocoapods
     ];
 
-    homebrew.brews = [ "pdf2image" ];
+    homebrew.brews = [ "poppler" ];
 
     # Basecamp CLI (used by the radar workspace's basecamp skill). Not in
     # nixpkgs; shipped as a cask in the official third-party tap.

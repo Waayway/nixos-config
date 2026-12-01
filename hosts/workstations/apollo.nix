@@ -23,6 +23,7 @@
 
   options = {
     home-manager.enable = true;
+    workstation.development.postgres.enable = false;
     workstation.apps = {
       browsers = {
         enable = true;
@@ -50,7 +51,10 @@
         cursor.enable = false;
         android-studio.enable = false;
       };
-      database.enable = true;
+      database = {
+        enable = true;
+        pgadmin.enable = false;
+      };
       containers.enable = true;
       electronics.enable = true;
       audio.enable = true;
