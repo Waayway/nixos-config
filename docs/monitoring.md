@@ -17,7 +17,25 @@ What watches the homelab, where it runs, and how to change it. Design:
   node_exporter (`:9100`, with the systemd collector) and Alloy shipping the journal to
   Loki (debug lines dropped, 1 h backfill after a restart). Docker hosts also run
   cAdvisor (`:9101`); the router exposes Traefik's metrics on `:8082`. These ports
-  accept the monitor only (iptables rules from `homelab.monitoring.targets`).
+  accept the monitor only (iptables rules from `homelab.monitoring.targets`, keyed on
+  `homelab.monitoring.serverAddress`); the monitor reaches them, and Loki's own
+  firewall accepts a host back, at `homelab.monitoring.address` (both default to the
+  LAN address, `homelab.lan.address`).
+- **hestia, over the tailnet** (owner decision 2026-11-30, option a): hestia is a
+  Hetzner Cloud VM, not a Proxmox one, so it has no `homelab.lan.address` and
+  `tools.monitoringTargetsFrom` would otherwise skip it entirely. Its host file sets
+  `homelab.monitoring.address` to its own Tailscale IP (what the monitor scrapes and
+  what Loki's firewall accepts) and `homelab.monitoring.serverAddress` to the monitor's
+  Tailscale IP (what hestia's firewall accepts and what its Alloy pushes the journal
+  to) - the same two options every host has, just pointed at tailnet addresses instead
+  of LAN ones. Tailscale IPs are stable per node; a MagicDNS name is not usable here
+  because the firewall rules are iptables `-s <address>` matches, not name lookups.
+  This makes hestia a normal monitored host: Prometheus scrapes its node_exporter, it
+  is a Loki tenant, and `disk-full`, `failed-unit`, `memory` and `log-budget` cover it
+  like every other server - but only once the owner adds the two Tailscale grants in
+  `docs/hestia-odoo-mail-owner-tasks.md` (`tag:monitor` to `tag:hestia` on 9100,
+  `tag:hestia` to `tag:monitor` on 3100); until then the rules are rendered but nothing
+  reaches hestia and nothing from hestia reaches the monitor.
 - **On the monitor, for machines without an agent:**
   - Proxmox: prometheus-pve-exporter against `10.0.10.50:8006` as `monitoring@pve`
     (role `PVEAuditor`, token in 1Password `pve-monitoring-token`; certificate
@@ -125,7 +143,10 @@ allows - worth a thought before adding another.
 ## Adding something
 
 - **A new NixOS server** is monitored by being a server (`type = "server"`): it gets
-  the agent, and the monitor scrapes it once both are applied.
+  the agent, and the monitor scrapes it once both are applied. A server with no LAN
+  (not a Proxmox VM, like hestia) sets `homelab.monitoring.address` and
+  `homelab.monitoring.serverAddress` to Tailscale IPs instead of leaving them at their
+  LAN defaults, plus the matching Tailscale grants (see hestia's entry above).
 - **A new exporter on a server:** run it, open nothing yourself, and declare
   `homelab.monitoring.targets.<name> = { port = …; };` in its module; the firewall
   rule and the Prometheus job (named `<name>`) follow.
