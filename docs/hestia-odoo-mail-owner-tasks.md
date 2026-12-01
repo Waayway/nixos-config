@@ -223,3 +223,45 @@ Alternative if a global tailnet nameserver is not wanted: a per-host entry on he
 it only fixes one host.
 
 Not touched by slice A either way: no networking change outside the Odoo module.
+
+## Monitoring hestia over the tailnet (slice C2)
+
+hestia now has `homelab.monitoring.address` (its own Tailscale IP, `100.122.177.35`)
+and `homelab.monitoring.serverAddress` (the monitor's Tailscale IP, `100.124.151.3`)
+set in its host file, in place of the LAN addresses every other server uses (hestia
+has none - Hetzner Cloud, not a Proxmox VM: `docs/monitoring.md`). Both are stable
+per-node Tailscale IPs (`tailscale status`, 2026-11-30); a MagicDNS name would not
+work here because the firewall rules key on addresses. The repo side is done - the
+firewall rules, the Prometheus scrape target, the Loki tenant and the alert coverage
+(`disk-full`, `failed-unit`, `memory`, `log-budget`) all follow from that one pair of
+values - but nothing reaches hestia and nothing from hestia reaches the monitor until
+these two grants exist. The monitor's own host is already `tag:monitor`
+(`hosts/servers/monitor.nix`); there is nothing to add there.
+
+- [ ] **Tailscale grant `tag:monitor` → `tag:hestia` on tcp:9100** (node_exporter; add
+      tcp:9101 too if hestia ever runs Docker/cAdvisor, which it does not today).
+      Without it, Prometheus's scrape of `100.122.177.35:9100` times out and
+      `host-down` never clears for hestia.
+- [ ] **Tailscale grant `tag:hestia` → `tag:monitor` on tcp:3100** (Loki). Without it,
+      hestia's Alloy cannot push the journal to `100.124.151.3:3100`; its logs queue
+      in Alloy's own backlog and then drop, so `log-budget` and `failed-unit` never
+      see hestia's logs either.
+
+The repo's other policy additions are described in prose (`docs/lodestar.md`,
+"Tailscale policy"), not as literal JSON, so here is both: the two lines to paste into
+the policy's `grants` array (API, 1Password item `tailscale-policy-authkey`), and the
+same as a table.
+
+```json
+{ "src": ["tag:monitor"], "dst": ["tag:hestia"], "ip": ["tcp:9100"] },
+{ "src": ["tag:hestia"], "dst": ["tag:monitor"], "ip": ["tcp:3100"] }
+```
+
+| Source | Destination | Protocol/port | What it allows |
+|---|---|---|---|
+| `tag:monitor` | `tag:hestia` | tcp:9100 | the monitor scrapes hestia's node_exporter |
+| `tag:hestia` | `tag:monitor` | tcp:3100 | hestia's Alloy pushes its journal to Loki |
+
+After both exist, nothing on either host needs reapplying (these are firewall rules
+already rendered on both sides): from the monitor, `curl http://100.122.177.35:9100/metrics`
+should answer, and `journalctl -u alloy -e` on hestia should stop retrying.
