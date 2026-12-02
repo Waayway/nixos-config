@@ -166,11 +166,20 @@ stalwart-cli get Domain <id>                    # one object, human-readable
 stalwart-cli get Domain <id> --json             # one object, as JSON
 stalwart-cli query Account                       # every mailbox and alias
 stalwart-cli query NetworkListener               # the real, bound listener set
-stalwart-cli snapshot Domain Account NetworkListener --output /tmp/snap.ndjson
-                                                 # a full dump, in the same shape `apply` reads -
-                                                 # add --include-secrets to see a password hash
-                                                 # (never the plaintext: Stalwart stores Argon2id)
+stalwart-cli snapshot Account --allow-unresolved Domain,PublicKey,Role \
+  --output /tmp/snap.ndjson                     # a dump in the same shape `apply` reads -
+                                                 # snapshotting a type whose value references
+                                                 # another type not in the selection needs
+                                                 # --allow-unresolved for each one (checked live:
+                                                 # Account alone needs Domain, PublicKey and Role)
 ```
+
+An account's password is **never** readable back through `stalwart-cli`, with or
+without `--include-secrets` (`get` does not even have that flag; `snapshot` does, but
+the field is always the literal string `****`, with an explicit warning that "their
+values cannot be captured") [rehearsal, checked live against both commands] - stronger
+than 0.15.5, which had no API read-back of its password macros either, but also no
+notion of "this one field is anonymized on purpose" to begin with.
 
 `query`'s `--where field=value` filter does **not** work on every field - for example
 `stalwart-cli query DkimSignature --where selector=mail` is rejected server-side with
@@ -344,7 +353,8 @@ the way 0.15.5's `memory` directory principals were:
   one-time administrator account the `Internal` directory's own bootstrap creates,
   whose blast radius on the domain it owns was never exercised - deliberate choice, see
   the report's open questions. Delete one by hand: `stalwart-cli query Account` for the
-  id, then `stalwart-cli delete Account <id>`.
+  id, then `stalwart-cli delete Account --ids <id>` [rehearsal, checked live - `delete`
+  takes `--ids`, not a positional id, unlike `get`].
 - **Accounts cannot be created or given a new password in the web interface** - same
   trade as 0.15.5: no provisioning step, no admin API call, the passwords come from
   1Password, and a change in the web UI would be undone by the next start's `upsert`
