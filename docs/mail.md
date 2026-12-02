@@ -164,7 +164,8 @@ From there:
 stalwart-cli query Domain                       # list, with ids
 stalwart-cli get Domain <id>                    # one object, human-readable
 stalwart-cli get Domain <id> --json             # one object, as JSON
-stalwart-cli query Account                       # every mailbox and alias
+stalwart-cli query Account                       # every mailbox, id and address (not aliases -
+                                                 # get <id> --json for those)
 stalwart-cli query NetworkListener               # the real, bound listener set
 stalwart-cli snapshot Account --allow-unresolved Domain,PublicKey,Role \
   --output /tmp/snap.ndjson                     # a dump in the same shape `apply` reads -
