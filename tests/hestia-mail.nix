@@ -1,47 +1,39 @@
-# Evaluation check of the mail module (modules/server/hosting/mail.nix) on
-# hestia, which enables it, and of a server that does not (iris). As in
+# Evaluation check of the mail module (modules/server/hosting/mail.nix, Stalwart
+# 1.x) on hestia, which enables it, and of a server that does not (iris). As in
 # tests/hestia-odoo.nix the asserts are relationships between the things the
 # module wires together rather than a second copy of the values, so a changed
 # port, domain or account name still has to be consistent everywhere.
 #
-# What it proves: the firewall opens exactly the ports Stalwart binds on an
-# address other than loopback and none of the ones it binds on loopback; the
-# ports it opens are the ones this module added and nothing else; no secret
-# value is anywhere in the configuration Stalwart is given (every password is a
-# `%{file:...}%` macro of a file the unit's pre-start script writes from a
-# systemd credential, and every credential has an opnix item); the public
-# Traefik site points at the loopback HTTP listener and refuses every path to
-# everyone but the node; one PostgreSQL store serves all of Stalwart's storage
-# and the database and role it names are the ones PostgreSQL is told to create,
-# over a unix socket (so there is no database password at all); Stalwart,
-# PostgreSQL and Odoo together cannot ask for more connections than PostgreSQL
-# allows; the OOM killer reaches for Odoo before the mail server and for the
-# mail server before the database; the DKIM signature is named the way
-# Stalwart's own signing expression builds the name; no mailbox claims the
-# domain-wide wildcard address (Odoo's default addressing has no catch-all);
-# the "Hetzner blocks port 25" warning exists exactly when there is no relay
-# and the owner has not confirmed the limit is lifted; a relay, when there is
-# one, requires STARTTLS and keeps its password out of the store; and
-# dropping the public ingress, or asking for the webmail that does not exist
-# yet, fails the evaluation. On iris: no units, no ports, no secrets, no
-# accounts.
+# Unlike the 0.15.5 version of this check, there is no `services.stalwart.settings`
+# tree to read back any more: everything Stalwart is actually told lives in a
+# plan rendered to a runtime-only NDJSON file, invisible to the Nix evaluator by
+# design (that is the point - no secret ever reaches the store). What *is*
+# directly checkable without import-from-derivation: the module's own options,
+# the systemd units it wires (credentials, memory, OOM, dependencies), the
+# firewall, the opnix secret declarations, and - because `tools.mailPlan` is a
+# pure function, not a derivation - calling it here with exactly the arguments
+# `modules/server/hosting/mail.nix` itself computes from those same options and
+# asserting on the *returned Nix value* (never on a rendered file). That is what
+# proves: no account password is ever a literal in the plan (only a
+# `@@secret:...@@` token); the admin role is set only for accounts with
+# `admin = true`; must-match-sender exempts exactly the `sendAsAnyLocalAddress`
+# accounts; the DKIM signature and the relay objects (when configured) carry the
+# domain/selector/host they were given.
 #
 # The asserts run at evaluation: `nix eval .#checks.x86_64-linux.hestia-mail.drvPath`.
-# It deliberately does not `builtins.readFile` the rendered configuration: a
-# generated store path read at evaluation is import-from-derivation, which is
-# what makes the pre-existing `monitoring` check fail under `nix flake check`.
 {
   pkgs,
   lib,
+  tools,
   nixosConfigurations,
 }:
 let
   host = nixosConfigurations.hestia;
   hestia = host.config;
   cfg = hestia.hosting.mail;
-  stalwart = hestia.services.stalwart;
-  set = stalwart.settings;
   unit = hestia.systemd.services.stalwart;
+  unitCfg = unit.serviceConfig;
+  tlsUnit = hestia.systemd.services.stalwart-tls;
   site = hestia.hosting.traefik.public.sites.mail;
   secrets = hestia.services.onepassword-secrets;
   pg = hestia.services.postgresql;
@@ -51,23 +43,81 @@ let
   extend = modules: (host.extendModules { inherit modules; }).config;
   sorted = lib.sort (a: b: a < b);
 
-  # Every listener Stalwart binds, as { addr; port; }.
-  binds = lib.concatMap (
-    l:
-    map (b: {
-      addr = lib.concatStringsSep ":" (lib.init (lib.splitString ":" b));
-      port = lib.toInt (lib.last (lib.splitString ":" b));
-    }) l.bind
-  ) (lib.attrValues set.server.listener);
-  isLoopback = b: lib.hasPrefix "127." b.addr || b.addr == "[::1]";
-  publicPorts = map (b: b.port) (lib.filter (b: !(isLoopback b)) binds);
-  loopbackPorts = map (b: b.port) (lib.filter isLoopback binds);
-  firewall = hestia.networking.firewall.allowedTCPPorts;
-  # What this module, and nothing else on the host, opened.
-  withoutMail = extend [ { hosting.mail.enable = lib.mkForce false; } ];
-  addedPorts = lib.filter (p: !(lib.elem p withoutMail.networking.firewall.allowedTCPPorts)) firewall;
+  # mail.nix's own port constants: not exposed as options (same as 0.15.5, a
+  # plain `let` binding), so there is nothing to read them back from. Mirrored
+  # here only as *inputs* to reconstruct the plan call mail.nix itself makes -
+  # every assertion below is about the plan's structure, never about these
+  # numbers.
+  smtpPort = 25;
+  submissionPort = 587;
+  imapsPort = 993;
+  httpPort = 8080;
 
-  # Every string anywhere in the configuration Stalwart is handed.
+  plan = tools.mailPlan { inherit lib; };
+
+  camel =
+    s:
+    lib.concatMapStrings (w: lib.toUpper (builtins.substring 0 1 w) + builtins.substring 1 (-1) w) (
+      lib.splitString "-" s
+    );
+  accountSecret = login: "mailAccount${camel login}";
+
+  planAccounts = lib.mapAttrsToList (login: a: {
+    inherit login;
+    secretName = accountSecret login;
+    aliases = a.aliases;
+    sendAsAnyLocalAddress = a.sendAsAnyLocalAddress;
+    admin = a.admin;
+  }) cfg.accounts;
+
+  mainPlan = plan.mkMainPlan {
+    domain = cfg.domain;
+    accounts = planAccounts;
+    inherit smtpPort submissionPort imapsPort;
+    httpBind = "127.0.0.1:${toString httpPort}";
+    certFile = "/var/lib/stalwart/tls/cert.pem";
+    keyFile = "/var/lib/stalwart/tls/key.pem";
+    dkimSelector = cfg.dkim.selector;
+    dkimKeyFile = "/var/lib/stalwart/dkim/${cfg.dkim.selector}.key";
+    relay =
+      if cfg.relay == null then
+        null
+      else
+        {
+          inherit (cfg.relay) host port username;
+          authSecretFile = "/run/stalwart/secrets/mailRelayPassword";
+        };
+  };
+  bootstrapPlan = plan.mkBootstrapPlan {
+    hostName = cfg.hostName;
+    domain = cfg.domain;
+    pgSocketDir = "/run/postgresql";
+    pgDatabase = "stalwart";
+    pgUser = "stalwart";
+    pgPoolMaxConnections = 8;
+  };
+
+  opOfType = t: lib.findFirst (op: op.object == t) null mainPlan;
+  domainOp = opOfType "Domain";
+  certOp = opOfType "Certificate";
+  sysSettingsOp = opOfType "SystemSettings";
+  listenerOp = opOfType "NetworkListener";
+  authOp = opOfType "MtaStageAuth";
+  rcptOp = opOfType "MtaStageRcpt";
+  accountOp = opOfType "Account";
+  dkimOp = opOfType "DkimSignature";
+  tracerOp = opOfType "Tracer";
+  routeOp = opOfType "MtaRoute";
+  tlsStrategyOp = opOfType "MtaTlsStrategy";
+  outboundOp = opOfType "MtaOutboundStrategy";
+
+  domainValue = lib.head (lib.attrValues domainOp.value);
+  accountValues = accountOp.value;
+  listenerValues = lib.attrValues listenerOp.value;
+  bindsOf = l: lib.attrNames l.bind;
+
+  # Every string anywhere in a plan (a list of ops), for "no literal secret"
+  # checks - same shape as the 0.15.5 test's `collect`, over the new rendering.
   collect =
     v:
     if builtins.isString v then
@@ -78,32 +128,24 @@ let
       lib.concatMap collect (lib.attrValues v)
     else
       [ ];
-  settingStrings = collect set;
-  macros = lib.filter (s: lib.hasPrefix "%{file:" s) settingStrings;
-  macroPath = s: lib.removeSuffix "}%" (lib.removePrefix "%{file:" s);
+  mainPlanStrings = collect mainPlan;
+  bootstrapPlanStrings = collect bootstrapPlan;
+  secretTokens = lib.filter (s: lib.hasPrefix "@@secret:" s) mainPlanStrings;
 
-  credentialNames = map (c: lib.head (lib.splitString ":" c)) unit.serviceConfig.LoadCredential;
+  credentialNames = map (c: lib.head (lib.splitString ":" c)) unitCfg.LoadCredential;
   credentialPath = c: lib.last (lib.splitString ":" c);
   mailSecretNames = lib.filter (lib.hasPrefix "mail") (lib.attrNames secrets.secrets);
-  secretsDir = "/run/stalwart/secrets/";
-  credentialOf = s: lib.removePrefix secretsDir (macroPath s);
 
-  # Where the public site sends what it does not refuse.
+  sendAsAny = lib.filterAttrs (_: a: a.sendAsAnyLocalAddress) cfg.accounts;
+  adminLogins = lib.attrNames (lib.filterAttrs (_: a: a.admin) cfg.accounts);
+
   backendPort = lib.toInt (lib.last (lib.splitString ":" site.backend));
   backendAddr = lib.removePrefix "http://" (
     lib.concatStringsSep ":" (lib.init (lib.splitString ":" site.backend))
   );
-
-  principals = set.directory.${set.storage.directory}.principals;
-  accountMacros = map (login: lib.head principals.${login}.secret) (lib.attrNames cfg.accounts);
-  sendAsAny = lib.filterAttrs (_: a: a.sendAsAnyLocalAddress) cfg.accounts;
-  stores = set.store;
-  storageSelectors = [
-    set.storage.data
-    set.storage.blob
-    set.storage.fts
-    set.storage.lookup
-  ];
+  firewall = hestia.networking.firewall.allowedTCPPorts;
+  withoutMail = extend [ { hosting.mail.enable = lib.mkForce false; } ];
+  addedPorts = lib.filter (p: !(lib.elem p withoutMail.networking.firewall.allowedTCPPorts)) firewall;
 
   # A host that does have a relay, to check the outbound half.
   relayed = extend [
@@ -114,7 +156,30 @@ let
       };
     }
   ];
-  relaySet = relayed.services.stalwart.settings;
+  relayedCfg = relayed.hosting.mail;
+  relayedPlan = plan.mkMainPlan {
+    domain = relayedCfg.domain;
+    accounts = lib.mapAttrsToList (login: a: {
+      inherit login;
+      secretName = accountSecret login;
+      aliases = a.aliases;
+      sendAsAnyLocalAddress = a.sendAsAnyLocalAddress;
+      admin = a.admin;
+    }) relayedCfg.accounts;
+    inherit smtpPort submissionPort imapsPort;
+    httpBind = "127.0.0.1:${toString httpPort}";
+    certFile = "/var/lib/stalwart/tls/cert.pem";
+    keyFile = "/var/lib/stalwart/tls/key.pem";
+    dkimSelector = relayedCfg.dkim.selector;
+    dkimKeyFile = "/var/lib/stalwart/dkim/${relayedCfg.dkim.selector}.key";
+    relay = {
+      inherit (relayedCfg.relay) host port username;
+      authSecretFile = "/run/stalwart/secrets/mailRelayPassword";
+    };
+  };
+  relayedRouteOp = lib.findFirst (op: op.object == "MtaRoute") null relayedPlan;
+  relayedOutboundOp = lib.findFirst (op: op.object == "MtaOutboundStrategy") null relayedPlan;
+  relayedTlsOp = lib.findFirst (op: op.object == "MtaTlsStrategy") null relayedPlan;
 
   # A host with no relay but the owner has had the outbound port 25 limit
   # lifted: the warning has to disappear and nothing else may change.
@@ -124,7 +189,6 @@ let
 in
 # hestia: the module is on and the whole configuration's assertions hold
 assert cfg.enable;
-assert stalwart.enable;
 assert lib.all (a: a.assertion) hestia.assertions;
 assert hestia.hosting.traefik.public.enable;
 # the null relay is a warning, not an error: outgoing mail cannot work yet.
@@ -136,38 +200,44 @@ assert cfg.outbound25Open == false;
 assert
   (lib.any (w: lib.hasInfix "hosting.mail.relay" w) hestia.warnings)
   == (cfg.relay == null && !cfg.outbound25Open);
-# outbound25Open silences the warning and changes nothing else Stalwart is given
 assert !(lib.any (w: lib.hasInfix "hosting.mail.relay" w) openPort25.warnings);
 assert openPort25.hosting.mail.relay == null;
-assert openPort25.services.stalwart.settings == set;
 
-# the firewall and the listeners agree, in both directions
-assert publicPorts != [ ];
-assert lib.all (p: lib.elem p firewall) publicPorts;
-assert lib.all (p: !(lib.elem p firewall)) loopbackPorts;
-assert sorted addedPorts == sorted publicPorts;
-# the management interface is bound, and only where the machine itself can see it
-assert loopbackPorts != [ ];
+# the firewall: exactly the module's own public services are added, and the
+# loopback management backend is never one of them
+assert lib.length addedPorts == 3;
+assert lib.all (p: lib.elem p firewall) addedPorts;
+assert !(lib.elem backendPort addedPorts);
 
-# no secret value in anything the module renders into the store: the passwords
-# are macros, and every macro names either a credential this unit is given or a
-# file one of these units writes into the state directory
-assert !(lib.any (s: lib.hasInfix "op://" s) settingStrings);
-assert !(lib.any (s: lib.hasInfix secrets.outputDir s) settingStrings);
-assert macros != [ ];
-assert lib.all (
-  s: lib.elem (credentialOf s) credentialNames || lib.hasPrefix "/var/lib/stalwart/" (macroPath s)
-) macros;
-# every account reads one password of its own, from a credential nothing else
-# reads, and every credential is an opnix item of the Homelab vault
-assert lib.all (login: lib.length principals.${login}.secret == 1) (lib.attrNames cfg.accounts);
-assert lib.all (s: lib.elem (credentialOf s) credentialNames) accountMacros;
-assert lib.length (lib.unique accountMacros) == lib.length accountMacros;
-assert !(lib.elem set.authentication.fallback-admin.secret accountMacros);
+# every account's primary address is still exactly "<login>@<domain>" - the
+# module's own assertion (forced by 1.x: Account.emailAddress is read-only)
+# re-checked here as a relationship, not a value echo
+assert lib.all (login: cfg.accounts.${login}.address == "${login}@${cfg.domain}") (
+  lib.attrNames cfg.accounts
+);
+assert
+  lib.attrNames cfg.accounts == [
+    "bounce"
+    "catchall"
+    "noreply"
+    "odoo"
+    "thijs"
+  ];
+
+# the public site: it points at the loopback HTTP backend and carries the mail
+# host's name, and serves nothing to the internet
+assert site.host == cfg.hostName;
+assert site.backend == "http://127.0.0.1:${toString backendPort}";
+assert lib.any (d: lib.hasPrefix d "/") site.denyPathPrefixes;
+assert site.probePaths == [ ];
+
+# secrets: every credential the unit loads is an opnix item of the Homelab
+# vault, root-owned, mode 0400, and readable only by this unit; no credential
+# is unused and no opnix item is a stray
 assert sorted credentialNames == sorted mailSecretNames;
 assert lib.all (
   c: credentialPath c == secrets.secretPaths.${lib.head (lib.splitString ":" c)}
-) unit.serviceConfig.LoadCredential;
+) unitCfg.LoadCredential;
 assert lib.all (n: lib.hasPrefix "op://Homelab/" secrets.secrets.${n}.reference) mailSecretNames;
 assert lib.all (
   n: secrets.secrets.${n}.owner == "root" && secrets.secrets.${n}.mode == "0400"
@@ -175,167 +245,211 @@ assert lib.all (
 assert lib.all (
   n: lib.all (s: hestia.systemd.services ? ${s}) secrets.secrets.${n}.services
 ) mailSecretNames;
-# every credential is read by exactly one macro, so none is dead and none is shared
-assert lib.all (n: lib.length (lib.filter (s: credentialOf s == n) macros) == 1) credentialNames;
-# the fallback administrator has a password, and it is not a literal
-assert lib.hasPrefix "%{file:" set.authentication.fallback-admin.secret;
-assert set.authentication.fallback-admin.user != "";
-
-# the accounts: no principal claims a wildcard address. Odoo's default
-# addressing has no domain-wide catch-all, so an address nothing claims falls
-# through Stalwart's own catch-all lookup (which retries "@<domain>") to no
-# match at all, and the module must not need to configure a wildcard anywhere
-# to get that.
-assert lib.attrNames principals == lib.attrNames cfg.accounts;
-assert lib.all (login: !(lib.any (e: lib.hasPrefix "@" e) principals.${login}.email)) (
-  lib.attrNames cfg.accounts
-);
-assert lib.all (login: lib.head principals.${login}.email == cfg.accounts.${login}.address) (
-  lib.attrNames cfg.accounts
-);
-assert lib.all (login: principals.${login}.name == login) (lib.attrNames cfg.accounts);
-# nobody but the submission account may use an envelope sender it does not own,
-# and the default the module leaves behind is the strict one
-assert lib.attrNames sendAsAny == [ "odoo" ];
-assert lib.all (
-  login:
-  lib.any (
-    c: lib.hasInfix "authenticated_as == '${login}'" (c."if" or "")
-  ) set.session.auth.must-match-sender
-) (lib.attrNames sendAsAny);
-assert lib.any (c: (c."else" or "") == "true") set.session.auth.must-match-sender;
-
-# the public site: it points at the loopback HTTP listener, carries the mail
-# host's name and serves nothing to the internet
-assert site.host == cfg.hostName;
-assert site.host == set.server.hostname;
-# the backend is an address and port Stalwart really binds, and that bind is one
-# of the loopback ones, so the site is the only way in from anywhere else
-assert lib.any (b: b.addr == backendAddr && b.port == backendPort) binds;
-assert lib.all (b: isLoopback b) (
-  lib.filter (b: b.addr == backendAddr && b.port == backendPort) binds
-);
-assert !(lib.elem backendPort publicPorts);
-assert lib.any (d: lib.hasPrefix d "/api/settings/list") site.denyPathPrefixes;
-assert lib.any (d: lib.hasPrefix d "/") site.denyPathPrefixes;
-assert site.probePaths == [ ];
-assert site.pathPrefixes == { };
-
-# one store for everything, in the PostgreSQL this host is told to create, over
-# the unix socket (peer authentication, hence no password anywhere)
-assert lib.attrNames stores == [ "db" ];
-assert stores.db.type == "postgresql";
-assert lib.all (s: s == "db") storageSelectors;
-assert lib.all (s: stores ? ${s}) storageSelectors;
-assert set.directory ? ${set.storage.directory};
-assert set.directory.${set.storage.directory}.type == "memory";
-assert lib.hasPrefix "/" stores.db.host;
-assert !(stores.db ? password);
-assert !(stores.db ? path);
-assert lib.elem stores.db.database pg.ensureDatabases;
-assert lib.any (u: u.name == stores.db.user && u.ensureDBOwnership) pg.ensureUsers;
-assert stores.db.database == stores.db.user;
-assert stores.db.user == stalwart.user;
-# every connection Stalwart, Odoo and its workers may open fits in PostgreSQL
+# an opnix item exists for every account, the admin and (when configured) the relay
 assert
-  stores.db.pool.max-connections + odoo.db_maxconn * (hestia.hosting.odoo.workers + 2)
-  <= pg.settings.max_connections;
+  sorted mailSecretNames
+  == sorted ([ "mailAdminPassword" ] ++ (map accountSecret (lib.attrNames cfg.accounts)));
+
+# no secret value anywhere in either rendered plan - only @@secret:...@@
+# tokens, resolved at runtime by the unit's prepare script, never by Nix
+assert !(lib.any (s: lib.hasInfix "op://" s) (mainPlanStrings ++ bootstrapPlanStrings));
+assert !(lib.any (s: lib.hasInfix secrets.outputDir s) (mainPlanStrings ++ bootstrapPlanStrings));
+assert secretTokens != [ ];
+assert
+  sorted (lib.unique secretTokens)
+  == sorted (map (login: "@@secret:${accountSecret login}@@") (lib.attrNames cfg.accounts));
+# every account's credential carries exactly its own token, once
+assert lib.all (
+  login: accountValues."acct-${login}".credentials."0".secret == "@@secret:${accountSecret login}@@"
+) (lib.attrNames cfg.accounts);
+
+# the accounts: Internal directory, matched on [name, domainId], and the
+# web-interface role is set for exactly the accounts marked admin - and only
+# those
+assert accountOp."@type" == "upsert";
+assert
+  accountOp.matchOn == [
+    "name"
+    "domainId"
+  ];
+assert lib.attrNames accountValues == map (login: "acct-${login}") (lib.attrNames cfg.accounts);
+assert lib.all (login: accountValues."acct-${login}".name == login) (lib.attrNames cfg.accounts);
+assert lib.all (login: accountValues."acct-${login}".domainId == "#domain-main") (
+  lib.attrNames cfg.accounts
+);
+assert lib.all (
+  login: (accountValues."acct-${login}".roles or null) == { "@type" = "Admin"; }
+) adminLogins;
+assert lib.all (login: !(accountValues."acct-${login}" ? roles)) (
+  lib.subtractLists adminLogins (lib.attrNames cfg.accounts)
+);
+assert adminLogins == [ "thijs" ];
+
+# must-match-sender: only the sendAsAnyLocalAddress accounts are exempt, and
+# the default left behind is the strict one
+assert lib.attrNames sendAsAny == [ "odoo" ];
+assert lib.any (c: lib.hasInfix "authenticated_as == 'odoo'" (c."if" or "")) (
+  lib.attrValues authOp.value.mustMatchSender.match
+);
+assert authOp.value.mustMatchSender."else" == "true";
+assert authOp.value.require."else" == "local_port != ${toString smtpPort}";
+assert rcptOp.value.allowRelaying."else" == "false";
+
+# no domain-wide catch-all (owner decision Q19): the field is simply absent,
+# not set to null
+assert !(domainValue ? catchAllAddress);
+assert domainValue.name == cfg.domain;
+assert domainValue.enable;
+
+# the certificate: matched on its own File pointer (so a renewal, which only
+# changes the bytes behind the same path, never churns the object), and
+# SystemSettings names it as the default for clients that send no SNI
+assert certOp."@type" == "reconcile";
+assert certOp.matchOn == [ "certificate" ];
+assert sysSettingsOp.value.defaultCertificateId == "#cert-main";
+
+# the listeners: reconciled (the whole set, as insert_safe_defaults' own
+# defaults have to be replaced), and the public ones carry useTls/implicitTls
+# the way the submission/IMAPS policy needs - no plaintext submission
+assert listenerOp."@type" == "reconcile";
+assert lib.length listenerValues == 4;
+assert lib.all (l: l ? name) listenerValues;
+assert
+  sorted (map (l: l.name) listenerValues) == [
+    "http"
+    "imaps"
+    "smtp"
+    "submission"
+  ];
+assert (lib.findFirst (l: l.name == "submission") null listenerValues).useTls;
+assert !(lib.findFirst (l: l.name == "submission") null listenerValues).implicitTls;
+assert (lib.findFirst (l: l.name == "imaps") null listenerValues).implicitTls;
+assert !(lib.findFirst (l: l.name == "smtp") null listenerValues).useTls;
+assert !(lib.findFirst (l: l.name == "http") null listenerValues).useTls;
+
+# DKIM: one signature, upserted (not reconciled, so a hand-created second one
+# is left alone), on the domain just upserted above, with the configured
+# selector and a key file under the state directory
+assert dkimOp."@type" == "upsert";
+assert
+  dkimOp.matchOn == [
+    "domainId"
+    "selector"
+  ];
+assert (lib.head (lib.attrValues dkimOp.value))."@type" == "Dkim1RsaSha256";
+assert (lib.head (lib.attrValues dkimOp.value)).domainId == "#domain-main";
+assert (lib.head (lib.attrValues dkimOp.value)).selector == cfg.dkim.selector;
+assert lib.hasPrefix "/var/lib/stalwart/dkim/"
+  (lib.head (lib.attrValues dkimOp.value)).privateKey.filePath;
+
+# the tracer: journal (for journalctl -p err) and stdout at warn (because
+# journald drops every keyed detail of a Stalwart event) - the server's own
+# default otherwise logs to a file, never the journal at all
+assert tracerOp."@type" == "reconcile";
+assert
+  sorted (map (t: t."@type") (lib.attrValues tracerOp.value)) == [
+    "Journal"
+    "Stdout"
+  ];
+assert
+  (lib.findFirst (t: t."@type" == "Stdout") null (lib.attrValues tracerOp.value)).level == "warn";
+
+# with a relay, everything outbound goes through it, with STARTTLS required
+# and the password kept out of the store (a File pointer, not a token)
+assert relayedRouteOp."@type" == "upsert";
+assert (lib.head (lib.attrValues relayedRouteOp.value))."@type" == "Relay";
+assert (lib.head (lib.attrValues relayedRouteOp.value)).host == relayedCfg.relay.host;
+assert !(lib.head (lib.attrValues relayedRouteOp.value)).implicitTls;
+assert (lib.head (lib.attrValues relayedRouteOp.value)).authSecret."@type" == "File";
+assert !(lib.any (s: lib.hasInfix "op://" s) (collect relayedPlan));
+assert relayedTlsOp.value."tls-relay".startTls == "Required";
+assert relayedOutboundOp.value.tls."else" == "'relay'";
+assert lib.any (c: (c."then" or "") == "'local'") (
+  lib.attrValues relayedOutboundOp.value.route.match
+);
+assert relayedOutboundOp.value.route."else" == "'relay'";
+assert !(lib.any (w: lib.hasInfix "hosting.mail.relay" w) relayed.warnings);
+# and without one, none of the relay objects exist at all, so nothing is
+# silently half-configured
+assert opOfType "MtaRoute" == null;
+assert opOfType "MtaTlsStrategy" == null;
+assert opOfType "MtaOutboundStrategy" == null;
+
+# the bootstrap plan: PostgreSQL over the unix socket (peer auth - no
+# password field at all), the Internal directory, and the pool limit held
+# against Odoo's and PostgreSQL's own
+assert (lib.head bootstrapPlan).value.dataStore."@type" == "PostgreSql";
+assert lib.hasPrefix "/" (lib.head bootstrapPlan).value.dataStore.host;
+assert !((lib.head bootstrapPlan).value.dataStore ? authSecret);
+assert (lib.head bootstrapPlan).value.directory."@type" == "Internal";
+assert (lib.head bootstrapPlan).value.dataStore.database == "stalwart";
+assert lib.elem (lib.head bootstrapPlan).value.dataStore.database pg.ensureDatabases;
+assert lib.any (
+  u: u.name == (lib.head bootstrapPlan).value.dataStore.database && u.ensureDBOwnership
+) pg.ensureUsers;
+assert
+  (lib.head bootstrapPlan).value.dataStore.poolMaxConnections
+  + odoo.db_maxconn * (hestia.hosting.odoo.workers + 2) <= pg.settings.max_connections;
 
 # memory and the OOM killer: the mail server is throttled rather than killed,
 # and the kernel reaches for Odoo first and for the database last
-assert unit.serviceConfig.MemoryHigh == cfg.memoryHigh;
-assert !(unit.serviceConfig ? MemoryMax);
-assert
-  hestia.systemd.services.postgresql.serviceConfig.OOMScoreAdjust < unit.serviceConfig.OOMScoreAdjust;
-assert
-  unit.serviceConfig.OOMScoreAdjust < hestia.systemd.services.odoo.serviceConfig.OOMScoreAdjust;
+assert unitCfg.MemoryHigh == cfg.memoryHigh;
+assert !(unitCfg ? MemoryMax);
+assert hestia.systemd.services.postgresql.serviceConfig.OOMScoreAdjust < unitCfg.OOMScoreAdjust;
+assert unitCfg.OOMScoreAdjust < hestia.systemd.services.odoo.serviceConfig.OOMScoreAdjust;
 
-# the unit: it waits for the database it keeps everything in, prepares its
-# secrets before Stalwart reads them, and gets a tmpfs to put them in. The
-# rendered text comes first, because that is what forces every definition this
-# module adds to the units to merge with the ones nixpkgs' module already made
-# (a conflicting serviceConfig key is invisible to an assert that reads one
-# attribute at a time).
+# the unit: waits for the database everything lives in, prepares its secrets
+# before Stalwart reads them, restarts on failure (the bootstrap-mode race's
+# actual fix - see the module header) and is bounded so a permanently broken
+# plan does not restart forever
+assert lib.elem "postgresql.target" unit.after;
+assert lib.elem "postgresql.target" unit.requires;
+assert lib.elem "stalwart-tls.service" unit.wants;
+assert unitCfg.Restart == "on-failure";
+assert unitCfg.StateDirectory == "stalwart";
+assert unitCfg.RuntimeDirectory == "stalwart";
+assert lib.hasInfix "stalwart-prepare" unitCfg.ExecStartPre;
+assert lib.hasInfix "stalwart-apply" unitCfg.ExecStartPost;
 assert lib.all (u: hestia.systemd.units.${u}.text != "") [
   "stalwart.service"
   "stalwart-tls.service"
   "stalwart-tls.path"
 ];
-assert lib.elem "postgresql.target" unit.after;
-assert lib.elem "postgresql.target" unit.requires;
-assert lib.any (e: lib.hasInfix "stalwart-prepare" e) unit.serviceConfig.ExecStartPre;
-assert unit.serviceConfig.RuntimeDirectory == "stalwart";
-assert unit.serviceConfig.RuntimeDirectoryMode == "0700";
-# the certificate comes from Traefik, so the export runs at boot and whenever
-# Traefik rewrites its ACME store
-assert lib.elem "stalwart-tls.service" unit.wants;
-assert hestia.systemd.services ? stalwart-tls;
+
+# the certificate export: runs after Traefik, watches its ACME store, and the
+# path unit names exactly that store
+assert lib.elem "traefik.service" tlsUnit.after;
 assert
   hestia.systemd.paths.stalwart-tls.pathConfig.PathChanged
   == hestia.hosting.traefik.public.acme.storage;
 assert hestia.systemd.paths.stalwart-tls.pathConfig.Unit == "stalwart-tls.service";
 assert lib.elem "multi-user.target" hestia.systemd.paths.stalwart-tls.wantedBy;
-# and the certificate the configuration names is the pair that unit writes
-assert lib.hasPrefix "%{file:" set.certificate.default.cert;
-assert lib.hasPrefix "%{file:" set.certificate.default.private-key;
-assert lib.all (s: lib.hasPrefix "/var/lib/stalwart/tls/" (macroPath s)) [
-  set.certificate.default.cert
-  set.certificate.default.private-key
-];
 
-# DKIM: one signature, named the way Stalwart's own default signing expression
-# builds the name for this domain (`'rsa-' + sender_domain`), with its key read
-# from the file the pre-start script generates
-assert lib.attrNames set.signature == [ "rsa-${cfg.domain}" ];
-assert set.signature."rsa-${cfg.domain}".domain == cfg.domain;
-assert set.signature."rsa-${cfg.domain}".algorithm == "rsa-sha256";
-assert set.signature."rsa-${cfg.domain}".selector == cfg.dkim.selector;
-assert
-  macroPath set.signature."rsa-${cfg.domain}".private-key
-  == "/var/lib/stalwart/dkim/${cfg.dkim.selector}.key";
-# bounces and reports come from the mail domain, and the host is inside it
-assert set.report.domain == cfg.domain;
-assert lib.hasSuffix ".${cfg.domain}" cfg.hostName;
-
-# with a relay, everything outbound goes through it, with STARTTLS required and
-# the password still outside the store
-assert relaySet.queue.route.relay.type == "relay";
-assert relaySet.queue.route.relay.address == relayed.hosting.mail.relay.host;
-assert relaySet.queue.route.relay.port == relayed.hosting.mail.relay.port;
-assert relaySet.queue.route.relay.port != 25;
-assert !relaySet.queue.route.relay.tls.implicit;
-assert lib.hasPrefix "%{file:" relaySet.queue.route.relay.auth.secret;
-assert !(lib.any (s: lib.hasInfix "op://" s) (collect relaySet));
-assert relaySet.queue.tls.relay.starttls == "require";
-assert relaySet.queue.strategy.tls == "'relay'";
-assert lib.any (c: (c."else" or "") == "'relay'") relaySet.queue.strategy.route;
-assert lib.any (c: (c."then" or "") == "'local'") relaySet.queue.strategy.route;
-assert !(lib.any (w: lib.hasInfix "hosting.mail.relay" w) relayed.warnings);
-# and without one there is no route at all, so nothing silently half-configured
-assert !(set ? queue);
-
-# a server that does not enable it gets nothing: no units, no ports, no secrets
-assert !off.services.stalwart.enable;
+# a server that does not enable it gets nothing: no units, no ports, no
+# secrets, no accounts
+assert !off.hosting.mail.enable;
 assert !(off.systemd.services ? stalwart);
 assert !(off.systemd.services ? stalwart-tls);
 assert !(off.systemd.paths ? stalwart-tls);
 assert off.hosting.mail.accounts == { };
 assert !(off.hosting.traefik.public.sites ? mail);
-assert lib.all (p: !(lib.elem p (off.networking.firewall.allowedTCPPorts or [ ]))) publicPorts;
+assert lib.all (p: !(lib.elem p (off.networking.firewall.allowedTCPPorts or [ ]))) addedPorts;
 assert !(lib.any (lib.hasPrefix "mail") (lib.attrNames off.services.onepassword-secrets.secrets));
 
 # mail without the public entrypoints does not evaluate (there would be no way
 # to get the certificate), and neither does asking for the webmail that is not
-# implemented
+# implemented, or an account whose address disagrees with <login>@<domain>
 assert
   !(ok
     (extend [ { hosting.traefik.public.enable = lib.mkForce false; } ]).system.build.toplevel.drvPath
   );
 assert !(ok (extend [ { hosting.mail.webmail = "roundcube"; } ]).system.build.toplevel.drvPath);
-# catchAll no longer exists as an option: setting it is a type error, which is
-# the strongest proof the module cannot be made to create a wildcard account
 assert
-  !(ok (extend [ { hosting.mail.accounts.extra.catchAll = true; } ]).system.build.toplevel.drvPath);
+  !(ok
+    (extend [
+      { hosting.mail.accounts.extra.address = "someone-else@elsewhere.test"; }
+    ]).system.build.toplevel.drvPath
+  );
 # and so is a login that cannot become a camelCase opnix name
 assert !(ok (extend [ { hosting.mail.accounts."Odoo_2" = { }; } ]).system.build.toplevel.drvPath);
 

@@ -81,7 +81,7 @@ in
   # Evaluation check of the mail module on hestia (tests/hestia-mail.nix).
   checks.x86_64-linux.hestia-mail = import ./tests/hestia-mail.nix {
     pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
-    inherit lib;
+    inherit lib tools;
     inherit (inputs.self) nixosConfigurations;
   };
 
@@ -119,6 +119,14 @@ in
           inherit lib tools;
         }
       );
+
+  # Slice E1's own VM test of the real Stalwart 1.x module (tests/hestia-mail-port-vm.nix);
+  # needs KVM. tests/hestia-mail-vm.nix (above) stays the 13-subtest file, ported in E2.
+  checks.x86_64-linux.hestia-mail-port-vm = import ./tests/hestia-mail-port-vm.nix {
+    pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+    upkgs = inputs.nixpkgs-unstable.legacyPackages.x86_64-linux;
+    inherit lib tools;
+  };
 
   # VM test of the monitoring stack (tests/monitoring-vm.nix); needs KVM, so build it on
   # the Linux builder (AGENTS.md).
