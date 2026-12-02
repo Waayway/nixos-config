@@ -78,14 +78,23 @@
 #     Treat this header note as superseding the design doc's "short bounded
 #     retry" line.
 #
-# Not done in this slice: pinning the bundled web admin UI's `Application.resourceUrl`
-# to a `file://` path (0.15.5's own posture for the same resource), which would stop
-# every start from trying to fetch it from GitHub. `upkgs.stalwart_1.webui` exists and
-# builds a `webui.zip` in the right shape for this - confirmed buildable, not yet wired
-# into a plan op (the object's own match key was not checked live in the time this slice
-# had). hestia has internet, so this never shows up there; the VM test whitelists the
-# fetch failure it causes with no network, same precedent as 0.15.5's one-time ASN
-# download. Worth doing in E2 or E3: a few lines, once `Application`'s schema is checked.
+# Webmail (slice E3b, owner decision 2026-12-01/02): Bulwark Lite, served by Stalwart
+# itself as an `Application` at urlPrefix "/webmail" - no Node process, no container, no
+# CORS (same origin as JMAP). The zip is `fetchurl`'d into the Nix store at eval/build
+# time (pinned release + sha256, cfg.bulwark below) and mounted from a `file://` path -
+# nothing downloaded at runtime. `tools/mailPlan.nix`'s `webmailApp` turns this into the
+# `Application` + `Action/UpdateApps` ops (the two-step shape LITE-README.md's own
+# install recipe documents: creating the Application alone mounts nothing).
+#
+# Not done in this slice: the same `file://` pinning for Stalwart's own bundled web
+# admin UI (`upkgs.stalwart_1.webui` builds a `webui.zip` in the right shape), which
+# would stop every start from trying to fetch it from GitHub. Still open because the
+# *existing* Application object `insert_safe_defaults` inserts for it has an unknown
+# matchOn key (not checked live - would need its own VM run just to read back with
+# `stalwart-cli query Application`, which this slice's 3-run budget does not have room
+# for alongside Bulwark itself). hestia has internet, so this never shows up there as a
+# failure; the VM test still whitelists the fetch failure it causes with no network,
+# same precedent as 0.15.5's one-time ASN download.
 #
 # Memory on hestia (3.8 GB shared with ~0.75 GB of base system, PostgreSQL and
 # Odoo's 2 G cgroup): `MemoryHigh` only, no `MemoryMax`, unchanged from
@@ -168,6 +177,49 @@ let
     }
     // lib.optionalAttrs (cfg.relay != null) { ${relaySecret} = secretPaths.${relaySecret}; };
 
+  # The Bulwark Lite zip, fetched into the store at build time (nothing downloaded by
+  # Stalwart at runtime) - only realised when actually referenced, i.e. when
+  # cfg.webmail == "bulwark". To bump: pick the new release tag from
+  # github.com/bulwarkmail/webmail/releases (tags carry no "v" prefix), download
+  # bulwark-lite-stalwart.zip and its .sha256 file from that tag, confirm `sha256sum`
+  # matches the .sha256 file, convert to SRI (`nix hash convert --hash-algo sha256
+  # --to sri <hex>`), update both options below, and have the owner approve the new
+  # hash (docs/hestia-odoo-mail-owner-tasks.md) before this module is ever applied with
+  # it - Stalwart itself checks no hash or signature when it reads a file:// resource.
+  bulwarkZip = pkgs.fetchurl {
+    url = "https://github.com/bulwarkmail/webmail/releases/download/${cfg.bulwark.version}/bulwark-lite-stalwart.zip";
+    hash = cfg.bulwark.hash;
+  };
+  webmailApp =
+    if cfg.webmail == "bulwark" then
+      {
+        description = "Bulwark Webmail";
+        resourceUrl = "file://${bulwarkZip}";
+        urlPrefix = "/webmail";
+      }
+    else
+      null;
+
+  # Exactly what a browser running Bulwark Lite needs from this origin, confirmed
+  # against the real Bulwark docs (deployment/stalwart-app.md, "Choosing the prefix";
+  # getting-started/lite.md's CORS note) rather than guessed: `/webmail` (the app
+  # itself, including its locale-prefixed sub-paths and `manifest.json`), the JMAP
+  # discovery/session/upload/download endpoints Stalwart reserves under `/jmap` and
+  # `/.well-known/jmap`, and the password sign-in endpoints under `/api/auth` and
+  # `/auth` (Stalwart's own OAuth2 token issuance, `/auth/token`, plus
+  # `/auth/register` for the client auto-registration Stalwart 1.x does on first
+  # sign-in). `auth` and `jmap` are first-path-segments Stalwart reserves to itself
+  # (LITE-README.md "Choosing the prefix"), so allowing the whole prefix exposes
+  # nothing beyond Stalwart's own authentication/JMAP surface - never `/api` as a
+  # whole, which also holds the admin-only management API.
+  webmailPublicPathPrefixes = [
+    "/webmail"
+    "/.well-known/jmap"
+    "/jmap"
+    "/api/auth"
+    "/auth"
+  ];
+
   # The logins that may use any address of the domain as the envelope sender.
   planAccounts = lib.mapAttrsToList (login: a: {
     inherit login;
@@ -215,6 +267,7 @@ let
               inherit (cfg.relay) host port username;
               authSecretFile = "${secretsDir}/${relaySecret}";
             };
+        inherit webmailApp;
       }
     )
     + "\n"
@@ -621,16 +674,39 @@ lib.optionalAttrs hostPlatform.isLinux {
     };
 
     webmail = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
+      type = lib.types.nullOr (lib.types.enum [ "bulwark" ]);
       default = null;
       description = ''
-        NOT IMPLEMENTED, and the place for it when it is. The owner has not
-        chosen a webmail yet (he does not want Roundcube), so nothing is
-        installed and setting this fails the evaluation on purpose rather than
-        pretending. Whatever lands here gets its own module and its own public
-        Traefik site for `webmail.<domain>`; this option only reserves the name
-        so the host file does not have to change again.
+        Which webmail Stalwart itself serves as an `Application` at
+        `urlPrefix = "/webmail"` (same origin as JMAP, no CORS), from a
+        Nix-store `file://` zip - nothing downloaded at runtime.
+        `"bulwark"` (Bulwark Lite, pinned release: `cfg.bulwark` below) or
+        `null` (off). The owner dislikes Roundcube; nothing else is wired
+        up here on purpose, which is why the type is an enum of exactly
+        one value rather than a free-form string.
       '';
+    };
+
+    bulwark = {
+      version = lib.mkOption {
+        type = lib.types.str;
+        default = "1.22.1";
+        description = ''
+          Bulwark Lite's release tag (github.com/bulwarkmail/webmail/releases -
+          tags carry no `v` prefix). Only read when `webmail == "bulwark"`.
+          See the module's `bulwarkZip` comment for how to bump it.
+        '';
+      };
+      hash = lib.mkOption {
+        type = lib.types.str;
+        default = "sha256-8XW3zN3KyBkzpv7urIyvJUefLDvjKSJaxLQtMKvQQjA=";
+        description = ''
+          SRI hash of `bulwark-lite-stalwart.zip` at `version` - verified
+          2026-12-02 against the real release: equals both the tag's own
+          `bulwark-lite-stalwart.zip.sha256` file and a fresh independent
+          download's `sha256sum`. Only read when `webmail == "bulwark"`.
+        '';
+      };
     };
 
     memoryHigh = lib.mkOption {
@@ -688,14 +764,6 @@ lib.optionalAttrs hostPlatform.isLinux {
           hosting.mail needs hosting.traefik.public.enable: ${cfg.hostName} has
           to be a public site for Traefik's resolver to ask for its
           certificate, which is the certificate Stalwart serves on 587 and 993.
-        '';
-      }
-      {
-        assertion = cfg.webmail == null;
-        message = ''
-          hosting.mail.webmail is a placeholder: no webmail is implemented yet
-          (the owner has not chosen one, and Roundcube is ruled out). See
-          docs/mail.md.
         '';
       }
       {
@@ -914,15 +982,29 @@ lib.optionalAttrs hostPlatform.isLinux {
       };
     };
 
-    # The public site exists for one reason: a `Host(...)` router is what
-    # makes Traefik's Let's Encrypt resolver ask for this name, which is the
-    # certificate Stalwart serves on 587 and 993. Nothing on it is served to
-    # the internet.
+    # The public site exists for the certificate (a `Host(...)` router is what makes
+    # Traefik's Let's Encrypt resolver ask for this name, which is the certificate
+    # Stalwart serves on 587 and 993) and, once a webmail is chosen, for exactly the
+    # paths it needs from a browser - an allow-list (`allowPathPrefixes`), not "deny
+    # / with holes": a path not named in `webmailPublicPathPrefixes` answers 403 even
+    # though nothing here explicitly denies it. With no webmail, nothing on this site
+    # is served to the internet at all, unchanged from before this slice.
     hosting.traefik.public.sites.mail = {
       host = cfg.hostName;
       backend = "http://127.0.0.1:${toString httpPort}";
-      denyPathPrefixes = [ "/" ];
-      probePaths = [ ];
+      allowPathPrefixes = lib.optionals (cfg.webmail != null) webmailPublicPathPrefixes;
+      denyPathPrefixes = lib.optional (cfg.webmail == null) "/";
+      probePaths = lib.optional (cfg.webmail != null) "/webmail/";
+      # Bulwark's own entry document carries a self-referencing CSP meta tag
+      # already (script-src/style-src/etc. - LITE-README.md "Security"); this
+      # header only adds frame-ancestors, which a <meta> CSP cannot carry at
+      # all (CSP spec), plus nosniff - both verified in the VM test not to
+      # break the app. No script-src/default-src here, so it cannot collide
+      # with the bundle's own policy the way a wholesale replacement would.
+      responseHeaders = lib.optionalAttrs (cfg.webmail != null) {
+        "Content-Security-Policy" = "frame-ancestors 'none'";
+        "X-Content-Type-Options" = "nosniff";
+      };
     };
   };
 }

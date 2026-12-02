@@ -133,6 +133,10 @@ in
       dkimSelector,
       dkimKeyFile,
       relay,
+      # null, or { description, resourceUrl, urlPrefix } - a Stalwart `Application`
+      # (slice E3b: Bulwark Lite, pinned to a Nix-store `file://` zip, mounted at
+      # `urlPrefix`). Defaults to null so existing callers need not change.
+      webmailApp ? null,
     }:
     let
       sendAsAny = map (a: a.login) (lib.filter (a: a.sendAsAnyLocalAddress) accounts);
@@ -447,6 +451,45 @@ in
             }
           ] "'relay'";
           tls = constExpr "'relay'";
+        };
+      }
+    ]
+    ++ lib.optionals (webmailApp != null) [
+      {
+        # Application has no documented business key of its own [live docs,
+        # LITE-README.md: the install recipe plainly `create`s one, on the
+        # assumption of a fresh server] - urlPrefix is the one field this
+        # module can guarantee is unique and stable across re-applies, and an
+        # *explicit* matchOn skips the "comparable scalar" check a wildcard
+        # match would fail here (urlPrefix is a Set<string>, not a scalar) -
+        # the same reasoning as Certificate's own matchOn above.
+        "@type" = "upsert";
+        object = "Application";
+        matchOn = [ "urlPrefix" ];
+        value = {
+          "app-webmail" = {
+            description = webmailApp.description;
+            resourceUrl = webmailApp.resourceUrl;
+            urlPrefix = setOf [ webmailApp.urlPrefix ];
+          };
+        };
+      }
+      {
+        # "Creating [the Application] alone mounts nothing... Stalwart only
+        # downloads bundles when the 'update applications' action runs, or
+        # when it restarts" [live docs, LITE-README.md "Install"] - so this
+        # action is what actually (re-)mounts it. Unlike the
+        # NetworkListener/Certificate restart problem above, this needs no
+        # restart-after-apply step of its own: `resourceUrl` is a file://
+        # path into the Nix store, so running this on every start re-mounts
+        # from a local file, never refetches over the network, and the
+        # action itself is the thing that takes live effect, synchronously.
+        "@type" = "create";
+        object = "Action";
+        value = {
+          "act-update-apps" = {
+            "@type" = "UpdateApps";
+          };
         };
       }
     ];

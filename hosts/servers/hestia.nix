@@ -57,6 +57,9 @@
       outbound25Open = true;
       domain = "vanwaaijproductions.com";
       hostName = "mail.vanwaaijproductions.com";
+      # Webmail (Q18, decided 2026-12-01/02): Bulwark Lite, served by Stalwart
+      # itself at https://mail.vanwaaijproductions.com/webmail - docs/mail.md.
+      webmail = "bulwark";
       accounts = {
         thijs = {
           admin = true;
