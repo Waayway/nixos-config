@@ -514,6 +514,23 @@ in
       # be bound locally any more once the module's own restart-after-apply
       # step has run.
       DEFAULT_ONLY_PORTS = [465, 995, 4190, 443]
+      # The only error-level events this VM may ever log, on the first start
+      # or any later restart: the bundled web admin UI's fetch (bare
+      # description "Resource error" - this VM has no internet; hestia does,
+      # so it should not reproduce there - module header, "Not done in this
+      # slice"). Confirmed live (slice E2, run 1) to recur on *every* start,
+      # not just the first: mail.nix writes no `Application` object, so
+      # `insert_safe_defaults` finds zero of them on every single boot and
+      # reinserts its own GitHub-fetching default every time - unlike
+      # `NetworkListener`, whose default this module *does* permanently
+      # replace after the first successful apply. The module's own two
+      # deliberate self-restarts ("Failed to start Stalwart 1.x mail
+      # server...") are the other allowed marker, logged exactly at the first
+      # install and never again.
+      KNOWN_MARKERS = [
+          "Resource error",
+          "Failed to start Stalwart 1.x mail server",
+      ]
       # The recovery administrator, authenticated the same way mail.nix's own
       # apply script authenticates (the module header, point 1) - used here
       # only to read DKIM back the way an operator would.
@@ -659,16 +676,9 @@ in
           for port in DEFAULT_ONLY_PORTS:
               assert port not in bound, f"a default-only listener ({port}) is still bound: {bound}"
 
-          # The only error-level events on a from-scratch install are the
-          # bundled web admin UI's fetch (this VM has no internet) and the
-          # module's own two deliberate self-restarts (module header) - never
-          # a configuration error. Unlike 0.15.5, there is no
-          # "database key defined in local configuration" concept to count:
-          # every setting is a database object now, nothing is "local".
-          KNOWN_MARKERS = [
-              "Resource error",
-              "Failed to start Stalwart 1.x mail server",
-          ]
+          # Unlike 0.15.5, there is no "database key defined in local
+          # configuration" concept to count any more: every setting is a
+          # database object now, nothing is "local".
           first_start = stalwart_errors()
           print(f"error-level events at the first start: {first_start}")
           bad = [line for line in first_start if not any(marker in line for marker in KNOWN_MARKERS)]
@@ -828,9 +838,11 @@ in
           # A manual restart is not a fresh install: config.json already
           # exists (the bootstrap apply is a harmless no-op) and the main
           # plan already matches the registry (no NetworkListener cleanup to
-          # trigger a self-restart), so nothing new may appear at error level.
+          # trigger a self-restart), so nothing may appear at error level
+          # that is not one of the two markers every start can log (KNOWN_MARKERS).
           added = [line for line in stalwart_errors() if line not in first_start]
-          assert stalwart_errors() == first_start, added
+          bad = [line for line in added if not any(marker in line for marker in KNOWN_MARKERS)]
+          assert not bad, f"unexpected new error-level entries after two restarts: {bad}"
 
       with subtest("the submission policy on 587 and the open relay on 25"):
           # Upstream's `session.auth.mechanisms` has two branches: PLAIN and
@@ -972,7 +984,8 @@ in
           renewed = probe("server-cert --port ${toString imapsPort}")
           assert renewed.get("sha256") == der_sha256("${acme2}/cert.pem"), renewed
           added = [line for line in stalwart_errors() if line not in first_start]
-          assert stalwart_errors() == first_start, added
+          bad = [line for line in added if not any(marker in line for marker in KNOWN_MARKERS)]
+          assert not bad, f"unexpected new error-level entries after the renewal restart: {bad}"
 
       with subtest("the firewall, seen from another machine"):
           outside.start()

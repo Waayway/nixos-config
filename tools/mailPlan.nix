@@ -270,6 +270,22 @@ in
         };
       }
       {
+        # The design doc assumed `insert_safe_defaults` leaves this singleton
+        # at its schema default (`Disabled`), so the module would need no op
+        # for it at all - wrong, caught live (slice E2, VM run 1): a
+        # from-scratch install *and* every later restart logged four fresh
+        # "Resource error ... Failed to download ASN/Geo data" events against
+        # github.com/sapics/ip-location-db, the same owner decision 0.15.5's
+        # `asn.type = "disable"` already made (one third-party CDN dependency
+        # and a GeoIP/ASN table in memory on every start, for no feature this
+        # host uses) and that this port had dropped by assuming it for free.
+        "@type" = "update";
+        object = "Asn";
+        value = {
+          "@type" = "Disabled";
+        };
+      }
+      {
         "@type" = "upsert";
         object = "Account";
         # Not `reconcile`: this is a real, documented regression from 0.15.5's
