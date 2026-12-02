@@ -17,7 +17,8 @@
 # NixOS, modules/server/identity/access.nix) are rendered into a kanidm-provision state
 # (`provisionState`): every person, a group `admins` and a group `<app>-users` per
 # app, an OAuth2 client per app with `oidc` (its `icon` as the client's image; icons
-# in branding/icons), and `oauth2-proxy` (the router's sign-in gate, "Services" with a
+# in branding/icons, `legacyCrypto` for an app that only verifies RS256), and
+# `oauth2-proxy` (the router's sign-in gate, "Services" with a
 # grid icon in the app list, landing on `servicesUrl`) whose scope maps admit
 # every gated app's group. `kanidm-provision` applies it after every start of the
 # container and on every change; `--no-auto-remove`, so what exists only in Kanidm is
@@ -173,6 +174,9 @@ let
           };
         }
         // lib.optionalAttrs (a.oidc.icon != null) { imageFile = "${a.oidc.icon}"; }
+        # Only when asked for: kanidm-provision's own default is false, so leaving
+        # the key out keeps every other client's state exactly as it was.
+        // lib.optionalAttrs a.oidc.legacyCrypto { enableLegacyCrypto = true; }
       ) (lib.filterAttrs (_: a: a.oidc != null) access)
       // {
         # The gate has no page of its own; its tile in the app list opens Lodestar's

@@ -31,7 +31,8 @@ findings: `docs/homelab.md` ("111 identity", "What could be better").
     `modules/server/identity/access.nix` (`archipelago`, `traefik`, `truenas`, `backrest` behind
     the gate, and `proxmox`; thijs only).
   - The option type is `tools/accessType.nix`: `members`, `oidc` (OAuth2 client:
-    redirect URLs, icon, scopes, `usernames`, `preferShortUsername`) and `gate`.
+    redirect URLs, icon, scopes, `usernames`, `preferShortUsername`, `legacyCrypto`)
+    and `gate`.
   - Kanidm's provisioning (kanidm-provision) runs on every switch of VM 111 and makes
     Kanidm match: a group `<app>-users` and an OAuth2 client per app. Group membership is
     **overwritten** from Nix. Removing an app or member does not delete the client or
@@ -40,6 +41,7 @@ findings: `docs/homelab.md` ("111 identity", "What could be better").
 | App | Sign-in | Notes |
 |---|---|---|
 | Nextcloud | Kanidm (OIDC, `user_oidc`) | `usernames` maps thijs to the old account `Waayway`, arie to `Arie` |
+| Odoo | Kanidm (OIDC, OCA `auth_oidc`) | on hestia; the only client with `legacyCrypto` (RS256), and the user's *OAuth User ID* must hold the Kanidm UUID - no user is created by a login (`docs/odoo.md`) |
 | Immich | Kanidm (OIDC) | accounts are not created by login; email links the login to the account |
 | Jellyfin | Kanidm (SSO-Auth plugin, provider `kanidm`) | a first login creates the user; people with `admin = true` in `people.nix` become Jellyfin administrators (plugin `AdminRoles`), and everyone gets all libraries |
 | Lodestar | Kanidm (OIDC, its own login at `lodestar.vanwaaij.com`) | `lodestar-users` may log in as readers; `admins` act (and must also be in `lodestar-users`: the scope map exists only for that group); see `docs/lodestar.md` |

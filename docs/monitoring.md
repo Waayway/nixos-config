@@ -17,7 +17,25 @@ What watches the homelab, where it runs, and how to change it. Design:
   node_exporter (`:9100`, with the systemd collector) and Alloy shipping the journal to
   Loki (debug lines dropped, 1 h backfill after a restart). Docker hosts also run
   cAdvisor (`:9101`); the router exposes Traefik's metrics on `:8082`. These ports
-  accept the monitor only (iptables rules from `homelab.monitoring.targets`).
+  accept the monitor only (iptables rules from `homelab.monitoring.targets`, keyed on
+  `homelab.monitoring.serverAddress`); the monitor reaches them, and Loki's own
+  firewall accepts a host back, at `homelab.monitoring.address` (both default to the
+  LAN address, `homelab.lan.address`).
+- **hestia, over the tailnet** (owner decision 2026-11-30, option a): hestia is a
+  Hetzner Cloud VM, not a Proxmox one, so it has no `homelab.lan.address` and
+  `tools.monitoringTargetsFrom` would otherwise skip it entirely. Its host file sets
+  `homelab.monitoring.address` to its own Tailscale IP (what the monitor scrapes and
+  what Loki's firewall accepts) and `homelab.monitoring.serverAddress` to the monitor's
+  Tailscale IP (what hestia's firewall accepts and what its Alloy pushes the journal
+  to) - the same two options every host has, just pointed at tailnet addresses instead
+  of LAN ones. Tailscale IPs are stable per node; a MagicDNS name is not usable here
+  because the firewall rules are iptables `-s <address>` matches, not name lookups.
+  This makes hestia a normal monitored host: Prometheus scrapes its node_exporter, it
+  is a Loki tenant, and `disk-full`, `failed-unit`, `memory` and `log-budget` cover it
+  like every other server - but only once the owner adds the two Tailscale grants in
+  `docs/hestia-odoo-mail-owner-tasks.md` (`tag:monitor` to `tag:hestia` on 9100,
+  `tag:hestia` to `tag:monitor` on 3100); until then the rules are rendered but nothing
+  reaches hestia and nothing from hestia reaches the monitor.
 - **On the monitor, for machines without an agent:**
   - Proxmox: prometheus-pve-exporter against `10.0.10.50:8006` as `monitoring@pve`
     (role `PVEAuditor`, token in 1Password `pve-monitoring-token`; certificate
@@ -31,6 +49,34 @@ What watches the homelab, where it runs, and how to change it. Design:
   - Uptime: blackbox_exporter probes `https://<host>/` of every route in the flake
     (`homelab.routes` and the router's `extraRoutes`), so a new route is probed
     without editing anything here. A redirect to the sign-in page counts as up.
+  - Public sites: the same exporter (job `public`) probes `https://<host><path>` for every
+    `probePaths` entry of every `hosting.traefik.public.sites` site in the flake
+    (`tools.publicSitesFrom`; hestia's Odoo portal, `docs/odoo.md`) by its public
+    name, and records the certificate's expiry (`probe_ssl_earliest_cert_expiry`). The
+    mail site adds one entry of its own once a webmail is configured (slice E3b):
+    `/webmail/`, expecting 200 - everything else on that host still answers 403 and is
+    not probed, by design (`docs/mail.md`).
+  - Public mail ports: the same exporter opens a TCP connection every 5 minutes to each
+    port a host with `hosting.mail` binds to the internet - hestia's 25, 587 and 993.
+    Which *hosts* get probed is still read from the flake (`hosting.mail.enable`), but
+    the port numbers themselves are a hardcoded constant in `exporters.nix`, not read
+    back from the module: Stalwart 1.x (slice E1) dropped `services.stalwart` entirely,
+    so there is no longer a rendered `services.stalwart.settings` for anything to read
+    those ports from - mail.nix's own listener ports are unexposed `let` constants now,
+    same as the module's other internals. Two jobs, because one blackbox module cannot
+    be both plain TCP and TLS: `mail` (module `tcp_connect`) for 25 and 587, `mail-tls`
+    (module `tcp_tls`, which does the handshake and verifies the name) for the
+    implicit-TLS listener, 993.
+    That handshake is the only thing that watches the certificate Stalwart really serves,
+    which a unit of its own exports from Traefik's ACME store (`docs/mail.md`) and which
+    can therefore go stale while the web sites are fine.
+    Port 25 is probed **by address** (`homelab.monitoring.publicAddress`, the one place
+    this flake writes hestia's public IPv4 down) and the rest by name, so a DNS mistake
+    does not read as a dead mail server; the records themselves are checked by
+    `scripts/check-hestia-mail-dns.sh` (`docs/hestia-mail-dns.md`).
+    Expect all three red until the DNS records and the first certificate exist, and
+    check that the monitor's own uplink allows outbound 25 - many consumer connections
+    do not, which would keep that one probe red for good.
   - Healthchecks.io's own metrics (`hc_check_up`) for the existing checks.
 
 ## Grafana
@@ -63,13 +109,25 @@ little above the budget (up to 5 minutes at 1 MB/s before the next check).
 Grafana's alert rules (`modules/server/monitoring/alerts.nix`) each report to their
 own Healthchecks.io check, `homelab-<rule>`: `host-down`, `vm-down` (VMs with
 `onboot`), `disk-full` (> 85 %, also Proxmox storage), `failed-unit`, `route-down`,
-`truenas-pool`, `log-budget`, `memory` (< 10 % free). A firing notification marks the
+`truenas-pool`, `log-budget`, `memory` (< 10 % free), `public-site` (a public site down
+for 5 minutes, or its certificate expiring within 14 days) and `mail-port` (a public mail
+port that does not accept connections for 10 minutes - longer than the others because the
+certificate export restarts the mail server on renewal - or that certificate expiring
+within 14 days). `route-down` covers the front-door routes only
+(`probe_success{job="blackbox"}`), so one outage pages once. A firing notification marks the
 check down, a resolved one marks it up (keyword filters on the request body). The
 notification goes to the Discord integration **VWP BACKUP** only (`HC_CHANNELS` in
 `alerts.nix`; the sync replaces a check's integrations with it, never "all": the
 project also has the Raika Discord). Tested end to end on 2026-10-23: a failed unit
 took the check down after ~6.5 minutes and back up 2 minutes after it was cleared. `healthchecks-sync` creates the checks through the API on every switch
 (read-write key in 1Password `healthchecks-api-key`; the free plan allows 20 checks).
+
+Two checks have **no rule** and are pinged by the thing they watch, because "it did not
+run at all" is not a metric: `homelab-truenas` (below) and `homelab-hestia-backup`, which
+hestia's nightly `restic-hestia` pings with `/start` and then its exit status and log
+(timeout a day plus two hours, ping URL in 1Password `healthchecks-hestia-backup`;
+`docs/hestia-restore.md`). That makes **18 synced checks of the 20** the free plan
+allows - worth a thought before adding another.
 
 - **One check per rule, grouped per host:** if two machines trip the same rule, the
   check turns green when the first recovers although the second is still bad, until
@@ -93,11 +151,16 @@ took the check down after ~6.5 minutes and back up 2 minutes after it was cleare
 ## Adding something
 
 - **A new NixOS server** is monitored by being a server (`type = "server"`): it gets
-  the agent, and the monitor scrapes it once both are applied.
+  the agent, and the monitor scrapes it once both are applied. A server with no LAN
+  (not a Proxmox VM, like hestia) sets `homelab.monitoring.address` and
+  `homelab.monitoring.serverAddress` to Tailscale IPs instead of leaving them at their
+  LAN defaults, plus the matching Tailscale grants (see hestia's entry above).
 - **A new exporter on a server:** run it, open nothing yourself, and declare
   `homelab.monitoring.targets.<name> = { port = …; };` in its module; the firewall
   rule and the Prometheus job (named `<name>`) follow.
-- **A new route** is probed automatically.
+- **A new route** is probed automatically, and so is a new public site
+  (`hosting.traefik.public.sites.<name>.probePaths`) and a new public mail port
+  (a listener in `hosting.mail` that is not on loopback).
 
 ## Secrets (1Password, vault Homelab)
 

@@ -68,9 +68,33 @@ let
     {
       hc = "route-down";
       name = "Route down";
-      expr = "probe_success == 0";
+      # The front-door routes only; public sites have `public-site` and the mail ports
+      # have `mail-port`, so one outage pages once.
+      expr = ''probe_success{job="blackbox"} == 0'';
       for = "3m";
       summary = "A route does not answer the blackbox probe";
+    }
+    {
+      hc = "public-site";
+      name = "Public site down or certificate expiring";
+      # hosting.traefik.public sites (hestia), probed by their public names: down for 5
+      # minutes, or the served certificate expires within 14 days (Let's Encrypt renews at
+      # 30, so this means renewal has failed for two weeks).
+      expr = ''(probe_success{job="public"} == 0) or ((probe_ssl_earliest_cert_expiry{job="public"} - time()) < 14 * 86400)'';
+      for = "5m";
+      summary = "A public site does not answer, or its certificate expires within 14 days";
+    }
+    {
+      hc = "mail-port";
+      name = "Mail port closed or certificate expiring";
+      # hosting.mail's public ports (hestia: 25, 587, 993), and the certificate Stalwart
+      # itself serves on the implicit-TLS one - which is exported from Traefik's ACME
+      # store by a unit of its own, so it can go stale while the web sites are fine.
+      # Ten minutes, not five: the export restarts Stalwart when the certificate is
+      # renewed, and that must not page.
+      expr = ''(probe_success{job=~"mail|mail-tls"} == 0) or ((probe_ssl_earliest_cert_expiry{job="mail-tls"} - time()) < 14 * 86400)'';
+      for = "10m";
+      summary = "A mail port does not accept connections, or the mail certificate expires within 14 days";
     }
     {
       hc = "truenas-pool";
@@ -140,6 +164,18 @@ let
       grace = 300;
       keywords = null;
       repeat = "1m";
+    }
+    {
+      hc = "hestia-backup";
+      name = "Backup (hestia)";
+      # No rule: restic-hestia.service pings this check itself (/start, then its exit
+      # status and log) through the ping URL in 1Password `healthchecks-hestia-backup`
+      # (modules/server/hosting/backup.nix, docs/hestia-restore.md). Nightly, so a day
+      # plus two hours for the random delay and the run itself; a backup that silently
+      # stops running is the failure this catches and a Prometheus rule could not.
+      timeout = 86400;
+      grace = 7200;
+      keywords = null;
     }
     {
       hc = "truenas";

@@ -12,7 +12,17 @@ let
   prod = nixosConfigurations.prod.config;
   test = nixosConfigurations.router-test.config;
   router = nixosConfigurations.router.config;
+  hestia = nixosConfigurations.hestia.config;
   atlas = darwinConfigurations.atlas.config;
+  # The tenant list Grafana's Loki data source gets (grafana.nix: `lib.attrNames
+  # cfg.hosts`, and `cfg.hosts` defaults to exactly this) - derived from the flake
+  # itself rather than written out by hand, so a host joining or leaving the list
+  # (hestia, or `iris` before it) can never go stale here the way the literal string
+  # this replaced did.
+  expectedHosts = (import ../tools/monitoringTargetsFrom.nix { inherit lib; }) {
+    inherit nixosConfigurations;
+  };
+  expectedTenants = lib.concatStringsSep "|" (lib.attrNames expectedHosts);
   node = prod.services.prometheus.exporters.node;
   alloy = prod.environment.etc."alloy/config.alloy".text;
   fw = prod.networking.firewall;
@@ -60,6 +70,8 @@ let
     "disk-full"
     "failed-unit"
     "route-down"
+    "public-site"
+    "mail-port"
     "truenas-pool"
     "log-budget"
     "memory"
@@ -111,6 +123,24 @@ assert router.services.traefik.staticConfigOptions.entryPoints.metrics.address =
 assert router.homelab.monitoring.targets.traefik.port == 8082;
 assert has "--dport 8082" router.networking.firewall.extraCommands;
 assert has "-s 10.0.10.140" router.networking.firewall.extraCommands;
+# hestia: no LAN (Hetzner Cloud VM, not a Proxmox one), reached over the tailnet
+# instead (owner decision 2026-11-30, option a). Its own Tailscale IP is the
+# monitoring address tools.monitoringTargetsFrom now picks up in place of the (null)
+# LAN default, and the monitor's Tailscale IP is what hestia's firewall accepts and
+# its Alloy pushes logs to, in place of the LAN serverAddress every other host uses.
+assert hestia.homelab.lan.address == null;
+assert hestia.homelab.monitoring.agent.enable;
+assert hestia.homelab.monitoring.address == "100.122.177.35";
+assert hestia.homelab.monitoring.serverAddress == "100.124.151.3";
+assert expectedHosts.hestia.address == "100.122.177.35";
+assert lib.elem "100.122.177.35:9100" (targetsOf "node");
+assert lib.elem { host = "hestia"; } (labelsOf "node");
+assert has "-s 100.124.151.3" hestia.networking.firewall.extraCommands;
+assert has "--dport 9100" hestia.networking.firewall.extraCommands;
+assert has ''"hestia"'' hestia.environment.etc."alloy/config.alloy".text;
+assert has "100.124.151.3:3100/loki/api/v1/push" hestia.environment.etc."alloy/config.alloy".text;
+assert has "-s 100.122.177.35" monitor.networking.firewall.extraCommands;
+assert has "-s 100.122.177.35" monitor.networking.firewall.extraStopCommands;
 # a host with the agent off has none of it
 assert !test.services.prometheus.exporters.node.enable;
 assert !test.services.alloy.enable;
@@ -325,7 +355,7 @@ assert ds.loki.type == "loki" && ds.loki.url == "http://127.0.0.1:3100";
 assert ds.loki.jsonData.httpHeaderName1 == "X-Scope-OrgID";
 assert
   ds.loki.secureJsonData.httpHeaderValue1
-  == "$__file{${nixosConfigurations.monitor.pkgs.writeText "loki-tenants" "cache|identity|monitor|nixos-manager|prod|router"}}";
+  == "$__file{${nixosConfigurations.monitor.pkgs.writeText "loki-tenants" expectedTenants}}";
 assert prov.allowUiUpdates == false;
 assert prov.options.path == dashDir;
 assert gs.dashboards.default_home_dashboard_path == "${dashDir}/overview.json";
@@ -363,8 +393,10 @@ assert monitor.homelab.access.grafana.members == [ "thijs" ];
 assert monitor.homelab.access.grafana.oidc.preferShortUsername;
 assert monitor.lodestar.links.grafana.group == "Infrastructure";
 assert lib.elem "https://grafana.vanwaaij.com/" probes;
-# alerts: one rule, contact point, route and check per hc; the watchdog pings every minute
-assert lib.length cps == 14;
+# alerts: one rule, contact point, route and check per hc; the watchdog pings every minute.
+# 16 rules plus the two checks that are pinged from outside instead (truenas, hestia's
+# backup) is 18 of the 20 the Healthchecks free plan allows.
+assert lib.length cps == 16;
 assert map (c: c.name) cps == map (h: "homelab-${h}") hcs;
 assert lib.all (
   c:
@@ -373,7 +405,7 @@ assert lib.all (
   in
   r.type == "webhook" && r.settings.url == "https://hc-ping.com/$HC_PING_KEY/${c.name}"
 ) cps;
-assert lib.length rules == 14;
+assert lib.length rules == 16;
 assert lib.all (r: lib.any (c: c.name == "homelab-${r.labels.hc}") cps) rules;
 assert (lib.head rules).data != [ ] && (lib.head rules).condition == "C";
 assert (lib.elemAt (lib.head rules).data 0).datasourceUid == "prometheus";
@@ -414,8 +446,26 @@ assert
   monitor.systemd.services.grafana.serviceConfig.EnvironmentFile == secrets.healthchecksPingEnv;
 assert opn.healthchecksPingEnv.services == [ "grafana.service" ];
 assert opn.healthchecksApiKey.services == [ "healthchecks-sync.service" ];
-assert map (c: c.slug) syncChecks == (map (h: "homelab-${h}") hcs) ++ [ "homelab-truenas" ];
-assert lib.all (c: c.timeout == 31536000) (lib.filter (c: c.slug != "homelab-watchdog") syncChecks);
+assert
+  map (c: c.slug) syncChecks == (map (h: "homelab-${h}") hcs)
+  ++ [
+    "homelab-hestia-backup"
+    "homelab-truenas"
+  ];
+# hestia's backup check is pinged by the backup itself, so it has no rule and its timeout
+# is the backup's own period rather than the year every alert-driven check gets.
+assert !(lib.any (r: r.labels.hc == "hestia-backup") rules);
+assert (lib.findFirst (c: c.slug == "homelab-hestia-backup") null syncChecks).timeout >= 86400;
+assert (lib.findFirst (c: c.slug == "homelab-hestia-backup") null syncChecks).keywords == null;
+assert lib.all (c: c.timeout == 31536000) (
+  lib.filter (
+    c:
+    !(lib.elem c.slug [
+      "homelab-watchdog"
+      "homelab-hestia-backup"
+    ])
+  ) syncChecks
+);
 assert (lib.findFirst (c: c.slug == "homelab-watchdog") null syncChecks).timeout == 300;
 assert (lib.findFirst (c: c.slug == "homelab-watchdog") null syncChecks).keywords == null;
 assert (lib.findFirst (c: c.slug == "homelab-truenas") null syncChecks).keywords != null;

@@ -71,6 +71,57 @@ in
     inherit (inputs.self) nixosConfigurations darwinConfigurations;
   };
 
+  # Evaluation check of the Odoo module on hestia (tests/hestia-odoo.nix).
+  checks.x86_64-linux.hestia-odoo = import ./tests/hestia-odoo.nix {
+    pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+    inherit lib;
+    inherit (inputs.self) nixosConfigurations;
+  };
+
+  # Evaluation check of the mail module on hestia (tests/hestia-mail.nix).
+  checks.x86_64-linux.hestia-mail = import ./tests/hestia-mail.nix {
+    pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+    inherit lib tools;
+    inherit (inputs.self) nixosConfigurations;
+  };
+
+  # Evaluation check of the backup module on hestia (tests/hestia-backup.nix).
+  checks.x86_64-linux.hestia-backup = import ./tests/hestia-backup.nix {
+    pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+    inherit lib;
+    inherit (inputs.self) nixosConfigurations;
+  };
+
+  # Evaluation check of tools.publicSitesFrom and of the probes the monitor builds from
+  # it and from hosting.mail (tests/public-probes.nix).
+  checks.x86_64-linux.public-probes = import ./tests/public-probes.nix {
+    pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+    inherit lib tools;
+    inherit (inputs.self) nixosConfigurations;
+  };
+
+  # VM test of Odoo and PostgreSQL (tests/hestia-odoo-vm.nix); needs KVM.
+  checks.x86_64-linux.hestia-odoo-vm =
+    inputs.nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest
+      (
+        import ./tests/hestia-odoo-vm.nix {
+          pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+          inherit lib tools;
+        }
+      );
+
+  # VM test of Stalwart and PostgreSQL (tests/hestia-mail-vm.nix), the full
+  # 13-subtest suite against the real 1.x module; needs KVM.
+  checks.x86_64-linux.hestia-mail-vm =
+    inputs.nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest
+      (
+        import ./tests/hestia-mail-vm.nix {
+          pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+          upkgs = inputs.nixpkgs-unstable.legacyPackages.x86_64-linux;
+          inherit lib tools;
+        }
+      );
+
   # VM test of the monitoring stack (tests/monitoring-vm.nix); needs KVM, so build it on
   # the Linux builder (AGENTS.md).
   checks.x86_64-linux.monitoring-vm =
