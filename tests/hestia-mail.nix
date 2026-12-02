@@ -182,8 +182,18 @@ let
   relayedTlsOp = lib.findFirst (op: op.object == "MtaTlsStrategy") null relayedPlan;
 
   # A host with no relay but the owner has had the outbound port 25 limit
-  # lifted: the warning has to disappear and nothing else may change.
+  # lifted: the warning has to disappear and nothing else may change. Kept
+  # as its own `extend` (not just read off hestia) even though hestia itself
+  # now matches this case (hosts/servers/hestia.nix, 2026-12-02): this is the
+  # one that still exercises "setting it to true turns the warning off" as a
+  # concrete module behaviour, independent of hestia's own current value.
   openPort25 = extend [ { hosting.mail.outbound25Open = true; } ];
+
+  # The inverse: the owner has *not* had the limit lifted and there is still
+  # no relay - the case hestia itself demonstrated until a22b3b5. Needed so
+  # this file still proves the warning can actually fire, now that hestia's
+  # own real configuration no longer does.
+  limitNotLifted = extend [ { hosting.mail.outbound25Open = lib.mkForce false; } ];
 
   off = nixosConfigurations.iris.config;
 in
@@ -194,14 +204,19 @@ assert hestia.hosting.traefik.public.enable;
 # the null relay is a warning, not an error: outgoing mail cannot work yet.
 # The warning exists exactly when there is no relay and the owner has not
 # confirmed the port 25 limit is lifted - a relationship, so a host that sets
-# either half stops tripping it.
+# either half stops tripping it. hestia itself has had the limit lifted
+# (hosts/servers/hestia.nix, 2026-12-02: a real 220 banner from Gmail on
+# port 25), so the relationship now evaluates to "no warning" for hestia;
+# `limitNotLifted` below is what still proves the warning can fire at all.
 assert cfg.relay == null;
-assert cfg.outbound25Open == false;
+assert cfg.outbound25Open == true;
 assert
   (lib.any (w: lib.hasInfix "hosting.mail.relay" w) hestia.warnings)
   == (cfg.relay == null && !cfg.outbound25Open);
 assert !(lib.any (w: lib.hasInfix "hosting.mail.relay" w) openPort25.warnings);
 assert openPort25.hosting.mail.relay == null;
+assert lib.any (w: lib.hasInfix "hosting.mail.relay" w) limitNotLifted.warnings;
+assert limitNotLifted.hosting.mail.relay == null;
 
 # the firewall: exactly the module's own public services are added, and the
 # loopback management backend is never one of them
