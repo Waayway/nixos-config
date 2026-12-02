@@ -49,8 +49,12 @@ let
   # /var/lib/private because of DynamicUser), read from the setting rather than written
   # out again here. Absent when Odoo is not enabled on this host.
   odooFilestore = config.services.odoo.settings.options.data_dir or null;
-  # mail.nix generates the key into `<dataDir>/dkim/<selector>.{key,dns}`.
-  dkimDir = "${config.services.stalwart.dataDir}/dkim";
+  # mail.nix generates the key into `<dataDir>/dkim/<selector>.key`. Not read
+  # from `services.stalwart.dataDir` any more (slice E1: mail.nix stopped using
+  # that nixpkgs module and its `dataDir` option has no value without
+  # `services.stalwart.stateVersion` being set) - `/var/lib/stalwart` is
+  # mail.nix's own hardcoded dataDir, not currently exposed as an option.
+  dkimDir = "/var/lib/stalwart/dkim";
 
   prepare = pkgs.writeShellApplication {
     name = "hosting-backup-prepare";

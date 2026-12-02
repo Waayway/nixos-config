@@ -70,8 +70,14 @@ let
   secrets = on.services.onepassword-secrets;
   pg = on.services.postgresql;
   odoo = on.services.odoo.settings.options;
-  stalwartSet = on.services.stalwart.settings;
   mail = on.hosting.mail;
+  # mail.nix's own database name and PostgreSQL socket directory (slice E1:
+  # Stalwart 1.x has no `services.stalwart.settings` to read these back from
+  # any more - everything it is told lives in a runtime-only plan, not a
+  # config tree). Both are unexposed `let` constants in that module, mirrored
+  # here the same way its own port numbers are in tests/hestia-mail.nix.
+  stalwartDatabase = "stalwart";
+  stalwartSocketDir = "/run/postgresql";
 
   # opnix wants camelCase, so the password item follows the repository name: this is the
   # derivation modules/server/backup/restic.nix makes, asserted rather than assumed.
@@ -82,10 +88,10 @@ let
     lib.attrNames secrets.secrets
   );
 
-  # Where the DKIM key really is, read out of the signature Stalwart is configured with.
-  dkimKey = lib.removeSuffix "}%" (
-    lib.removePrefix "%{file:" stalwartSet.signature."rsa-${mail.domain}".private-key
-  );
+  # Where the DKIM key really is: mail.nix's prepare script generates it at
+  # <dataDir>/dkim/<selector>.key (dataDir is "/var/lib/stalwart", likewise
+  # unexposed - see backup.nix's own `dkimDir`, which this mirrors).
+  dkimKey = "/var/lib/stalwart/dkim/${mail.dkim.selector}.key";
 
   # `--keep-daily 14` -> 14.
   keep =
@@ -146,14 +152,14 @@ assert lib.all (r: r.local.prepare == null) (lib.attrValues manager.backup.resti
 # what is in a snapshot follows what the host runs
 assert sorted cfg.databases == sorted pg.ensureDatabases;
 assert lib.elem odoo.db_name cfg.databases;
-assert lib.elem stalwartSet.store.db.database cfg.databases;
+assert lib.elem stalwartDatabase cfg.databases;
 assert lib.elem odoo.data_dir cfg.paths;
 # the directory backed up for the mail server is the one holding the key it signs with
 assert lib.any (p: lib.hasPrefix "${p}/" dkimKey) cfg.paths;
 # pg_dump reaches the database over the same socket the two applications use, so there
 # is one answer on this host to "where is PostgreSQL"
 assert cfg.socketDirectory == odoo.db_host;
-assert cfg.socketDirectory == stalwartSet.store.db.host;
+assert cfg.socketDirectory == stalwartSocketDir;
 # PostgreSQL's own data directory is not in the backup: the dumps are the backup
 assert !(lib.any (p: lib.hasPrefix p pg.dataDir) cfg.paths);
 
