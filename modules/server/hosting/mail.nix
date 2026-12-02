@@ -78,6 +78,15 @@
 #     Treat this header note as superseding the design doc's "short bounded
 #     retry" line.
 #
+# Not done in this slice: pinning the bundled web admin UI's `Application.resourceUrl`
+# to a `file://` path (0.15.5's own posture for the same resource), which would stop
+# every start from trying to fetch it from GitHub. `upkgs.stalwart_1.webui` exists and
+# builds a `webui.zip` in the right shape for this - confirmed buildable, not yet wired
+# into a plan op (the object's own match key was not checked live in the time this slice
+# had). hestia has internet, so this never shows up there; the VM test whitelists the
+# fetch failure it causes with no network, same precedent as 0.15.5's one-time ASN
+# download. Worth doing in E2 or E3: a few lines, once `Application`'s schema is checked.
+#
 # Memory on hestia (3.8 GB shared with ~0.75 GB of base system, PostgreSQL and
 # Odoo's 2 G cgroup): `MemoryHigh` only, no `MemoryMax`, unchanged from
 # 0.15.5's reasoning (docs/mail.md) - the stores are in PostgreSQL, not in
@@ -211,6 +220,7 @@ let
   # its own; the tools that matter are named with their store path anyway.
   scriptPath = lib.makeBinPath [
     pkgs.coreutils
+    pkgs.diffutils
     pkgs.gnugrep
     pkgs.jq
     pkgs.curl
@@ -262,12 +272,15 @@ let
     # world-readable) and persisting in the state directory, so the published
     # record stays valid across rebuilds - unchanged mechanism from 0.15.5.
     # Stalwart's DkimSignature.privateKey accepts both the PKCS#1 and the
-    # PKCS#8 encoding, so whichever `openssl genrsa` writes is fine.
-    install -d -m 0700 -o ${stalwartUser} -g ${stalwartGroup} ${dkimDir}
+    # PKCS#8 encoding, so whichever `openssl genrsa` writes is fine. No
+    # `chown` afterwards: this script already runs as ${stalwartUser} (the
+    # unit's own User=), and `chown` itself needs a capability the unit's
+    # SystemCallFilter refuses - every earlier run crashed here with SIGSYS
+    # [E1, run 1] before this was removed.
+    install -d -m 0700 ${dkimDir}
     key=${dkimDir}/${cfg.dkim.selector}.key
     if [ ! -s "$key" ]; then
       openssl genrsa -out "$key" ${toString cfg.dkim.keyBits}
-      chown ${stalwartUser}:${stalwartGroup} "$key"
       chmod 0400 "$key"
       echo "mail: generated a DKIM key in $key; read its DNS record with: ${cli} --url http://127.0.0.1:${toString httpPort} --user admin --password <recovery admin password> get DkimSignature <id> (id from 'query DkimSignature'); docs/mail.md (E3)" >&2
     fi
@@ -311,18 +324,24 @@ let
       sleep 1
     done
 
-    # Leaves bootstrap mode on the very first start. On every later start the
-    # registry is no longer "ephemeral" and this fails with "This operation is
-    # only allowed in bootstrap mode" - expected, not a bug, hence
-    # --continue-on-error and no `set -e` sensitivity to its exit status.
-    ${cli} --no-color apply --file ${bootstrapPlanFile} --continue-on-error || true
+    # Leaves bootstrap mode on the very first start only. config.json is
+    # written the moment that completes, so its existence - checked locally,
+    # not by parsing stalwart-cli's error text - is what this script uses to
+    # skip the bootstrap apply on every later start: running it anyway when
+    # the registry is no longer "ephemeral" always fails with "This
+    # operation is only allowed in bootstrap mode", which is harmless to the
+    # unit (continue-on-error) but logs an error-level event on every single
+    # start forever [E1, run 1] for no reason, once this file exists.
+    if [ ! -s ${configFile} ]; then
+      ${cli} --no-color apply --file ${bootstrapPlanFile} --continue-on-error || true
 
-    for i in $(seq 1 60); do
-      if curl -s -o /dev/null http://127.0.0.1:${toString httpPort}/; then
-        break
-      fi
-      sleep 1
-    done
+      for i in $(seq 1 60); do
+        if curl -s -o /dev/null http://127.0.0.1:${toString httpPort}/; then
+          break
+        fi
+        sleep 1
+      done
+    fi
 
     out=${runtimeDir}/apply-main.json
     rm -f "$out"
@@ -343,12 +362,23 @@ let
     # The one case the module restarts itself for: a `reconcile` that just
     # destroyed insert_safe_defaults' own listener set (the only time this
     # happens - see the module header). Detected from apply's own NDJSON, not
-    # guessed. `systemd-run --no-block` so this doesn't deadlock waiting on its
-    # own unit's start transaction to finish.
+    # guessed.
+    #
+    # This runs as the unprivileged ${stalwartUser} user (ExecStartPost
+    # inherits the unit's User=), so it cannot ask systemd for a restart
+    # directly: `systemd-run ... systemctl try-restart` fails outright
+    # ("Access denied") without polkit/D-Bus privilege [E1, run 1] - and
+    # calling it from *inside* this unit's own still-running start
+    # transaction would deadlock even with privilege. So instead this script
+    # exits non-zero on purpose: the unit is already `Restart=on-failure`
+    # (needed for the bootstrap-mode race above), and a nonzero ExecStartPost
+    # fails the unit exactly the same way that race does, giving it the fresh
+    # process that actually binds the real listeners. The next start's apply
+    # is then a true no-op (nothing left to reconcile), so this converges in
+    # one extra restart, not a loop.
     if grep -q '"stage":"cleanup"' "$out" && grep -q '"object":"NetworkListener"' "$out"; then
-      echo "mail: NetworkListener's defaults were just replaced; scheduling one restart so the real listeners bind" >&2
-      systemd-run --no-block --quiet --unit=stalwart-restart-after-apply \
-        ${lib.getExe' config.systemd.package "systemctl"} try-restart stalwart.service
+      echo "mail: NetworkListener's defaults were just replaced; failing this start on purpose so Restart=on-failure gives the real listeners a fresh process" >&2
+      exit 1
     fi
   '';
 
@@ -816,10 +846,14 @@ lib.optionalAttrs hostPlatform.isLinux {
         TimeoutStartSec = 120;
       };
       unitConfig = {
-        # Five failures in five minutes mean something restarting will not
-        # fix - including the one deliberate self-restart from the module
-        # header, which counts against this budget like any other.
-        StartLimitBurst = 5;
+        # A first deploy from an empty database legitimately restarts twice
+        # on its own (the bootstrap-mode race, then the deliberate
+        # NetworkListener-cleanup failure - both in the module header above),
+        # plus whatever stalwart-tls.service's own try-restart adds once the
+        # certificate is exported for the first time - measured at up to 3-4
+        # restarts in a few seconds [E1]. Eight failures in five minutes is
+        # still well short of "something restarting will not fix".
+        StartLimitBurst = 8;
         StartLimitIntervalSec = 300;
       };
     };
