@@ -169,13 +169,13 @@ The module is written and checked but **switched off** in `hosts/servers/hestia.
 without a Storage Box to write to. Everything it does and how to restore from it:
 `docs/hestia-restore.md`.
 
-- [ ] **Create a Hetzner Storage Box sub-account for hestia** (Hetzner Robot → the
+- [x] **Create a Hetzner Storage Box sub-account for hestia** (Hetzner Robot → the
       Storage Box → Sub-accounts → new, with its own password and SSH key, home
       directory of its own, SSH/SFTP enabled). **Not** the homelab's `u592252-sub2`:
       hestia is internet-facing, and a key that can write to the homelab's repository
       can also delete from it. That separation is the whole reason this is a module of
       its own.
-- [ ] **Read the new sub-account's SSH host key** and put it in the host file:
+- [x] **Read the new sub-account's SSH host key** and put it in the host file:
       `ssh-keyscan -p 23 -t ed25519 <uXXXXXX-subN>.your-storagebox.de`, checked against
       the fingerprint Hetzner shows. It is a public key, so it belongs in the repo.
 - [ ] **1Password items `storagebox-hestia` (`private key`), `restic-hestia`
@@ -183,7 +183,7 @@ without a Storage Box to write to. Everything it does and how to restore from it
       `docs/hestia-odoo-mail-secrets.md`. Keep the `restic-hestia` password somewhere a
       human can reach **without a working computer**: a restore needs it before
       anything else works, and nothing can open the repository without it.
-- [ ] **Uncomment the two lines in `hosts/servers/hestia.nix`** and fill in user, host
+- [x] **Uncomment the two lines in `hosts/servers/hestia.nix`** and fill in user, host
       and host key. Nothing else is needed; the dumps follow what the host runs.
 - [ ] **After the first run:** `sudo systemctl start restic-hestia`,
       `journalctl -u restic-hestia -e`, then `sudo restic-hestia snapshots`, and confirm

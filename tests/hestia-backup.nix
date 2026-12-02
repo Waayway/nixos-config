@@ -2,10 +2,9 @@
 # one extension it needed from the shared restic module (`local.prepare`,
 # modules/server/backup/restic.nix).
 #
-# hestia does **not** enable the backup yet - the Storage Box sub-account does not exist
-# (docs/hestia-odoo-mail-owner-tasks.md) - so most of this runs on a hestia extended with
-# the three values the owner will set, which is also the proof that those values are all
-# it takes.
+# hestia enables the backup with its own Storage Box sub-account (sub3). Most of this runs
+# on a hestia extended with stand-in Storage Box values (`box`, forced over the real ones),
+# which is also the proof that those values are all the module needs.
 #
 # What it proves, as relationships rather than a second copy of the values:
 #
@@ -45,6 +44,8 @@ let
   ok = v: (builtins.tryEval (builtins.deepSeq v v)).success;
   extend = modules: (host.extendModules { inherit modules; }).config;
   sorted = lib.sort (a: b: a < b);
+  # hestia as committed, with only the backup switched off: the baseline for what enabling adds.
+  hestiaOff = extend [ { hosting.backup.enable = lib.mkForce false; } ];
 
   # Stand-ins for the sub-account the owner has to create: a host name of the shape
   # Hetzner hands out and a host key of the shape ssh-keyscan prints.
@@ -57,7 +58,7 @@ let
     {
       hosting.backup = {
         enable = true;
-        storageBox = box;
+        storageBox = lib.mkForce box;
       };
     }
   ];
@@ -84,7 +85,7 @@ let
   passwordSecret =
     name: "restic" + lib.toUpper (builtins.substring 0 1 name) + builtins.substring 1 (-1) name;
   # Exactly the secrets that appear because the backup was enabled.
-  addedSecrets = lib.filter (n: !(hestia.services.onepassword-secrets.secrets ? ${n})) (
+  addedSecrets = lib.filter (n: !(hestiaOff.services.onepassword-secrets.secrets ? ${n})) (
     lib.attrNames secrets.secrets
   );
 
@@ -107,13 +108,16 @@ let
   # A server that runs neither Odoo nor mail nor backups.
   off = nixosConfigurations.iris.config;
 in
-# hestia as it is committed: the module is there, the backup is not, and nothing of it
-# reaches the host until the owner sets the three values
-assert !hestia.hosting.backup.enable;
-assert !hestia.backup.restic.enable;
-assert !(hestia.systemd.services ? "restic-${hestia.hosting.backup.repository}");
-assert
-  !(lib.any (lib.hasPrefix "restic") (lib.attrNames hestia.services.onepassword-secrets.secrets));
+# hestia as it is committed: the backup is on, writes to a Storage Box sub-account of
+# its own, and that is not the homelab's (the user, host and key item differ from the
+# ones nixos-manager uses), so a key stolen from this internet-facing host cannot touch
+# the homelab's repository
+assert hestia.hosting.backup.enable;
+assert hestia.backup.restic.enable;
+assert hestia.hosting.backup.storageBox.user != manager.backup.restic.storageBox.user;
+assert hestia.hosting.backup.storageBox.host != manager.backup.restic.storageBox.host;
+assert lib.hasPrefix "ssh-" hestia.hosting.backup.storageBox.hostKey;
+assert hestia.systemd.services ? "restic-${hestia.hosting.backup.repository}";
 
 # with the three values, and nothing else, there is exactly one repository and the whole
 # configuration still holds together
@@ -172,7 +176,7 @@ assert
         hosting.odoo.enable = lib.mkForce false;
         hosting.backup = {
           enable = true;
-          storageBox = box;
+          storageBox = lib.mkForce box;
         };
       }
     ]).hosting.backup.paths
@@ -184,7 +188,7 @@ assert
         hosting.odoo.enable = lib.mkForce false;
         hosting.backup = {
           enable = true;
-          storageBox = box;
+          storageBox = lib.mkForce box;
         };
       }
     ]).hosting.backup.databases
@@ -196,7 +200,7 @@ assert
         hosting.mail.enable = lib.mkForce false;
         hosting.backup = {
           enable = true;
-          storageBox = box;
+          storageBox = lib.mkForce box;
         };
       }
     ]).hosting.backup.paths
@@ -250,16 +254,26 @@ assert !(lib.any (lib.hasPrefix "restic") (lib.attrNames off.services.onepasswor
 
 # and the negatives: a backup with nowhere to write, or only half a sub-account, does
 # not evaluate instead of silently doing nothing
-assert !(ok (extend [ { hosting.backup.enable = true; } ]).system.build.toplevel.drvPath);
 assert
   !(ok
     (extend [
       {
-        hosting.backup = {
-          enable = true;
-          storageBox = {
-            inherit (box) user host;
-          };
+        hosting.backup.storageBox = {
+          user = lib.mkForce null;
+          host = lib.mkForce null;
+          hostKey = lib.mkForce null;
+        };
+      }
+    ]).system.build.toplevel.drvPath
+  );
+assert
+  !(ok
+    (extend [
+      {
+        hosting.backup.storageBox = {
+          user = lib.mkForce box.user;
+          host = lib.mkForce box.host;
+          hostKey = lib.mkForce null;
         };
       }
     ]).system.build.toplevel.drvPath
@@ -271,7 +285,7 @@ assert
       {
         hosting.backup = {
           enable = true;
-          storageBox = box;
+          storageBox = lib.mkForce box;
         };
         backup.restic.homelab.enable = true;
       }
