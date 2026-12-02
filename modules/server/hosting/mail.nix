@@ -1,69 +1,120 @@
-# Stalwart (nixpkgs `services.stalwart`, 0.15.5 here) as the mail server for
+# Stalwart (upkgs.stalwart_1, 1.2.0 here) as the mail server for
 # vanwaaijproductions.com on the app-hosting node, beside Odoo
 # (modules/server/hosting/odoo.nix) and the PostgreSQL that Odoo already runs.
-# Plan: docs/plans/2026-11-30-odoo-mail-peppol-design.md, operator's manual:
-# docs/mail.md. NixOS only.
+# Plan: docs/plans/2026-11-30-odoo-mail-peppol-design.md, port design:
+# /var/lib/hermes/workspace/odoo-mail-peppol/plans/stalwart-1x-port-design.md,
+# operator's manual: docs/mail.md (still 0.15.5-shaped; E3's job to rewrite).
 #
-# Every setting below was checked against the 0.15.5 source, not against the
-# website of a newer release; docs/mail.md names the file each one comes from.
-# Three findings shaped the module:
+# This replaces nixpkgs' `services.stalwart`, which only renders a TOML
+# settings file - 1.x's `--config` argument is a *datastore descriptor*
+# (verbatim `config.json`), not a settings file, and everything else is a
+# database object reached over JMAP. There is nothing to reuse from that
+# nixpkgs module for 1.x beyond its hardening block and dataDir convention,
+# both copied below. Three findings from the port design shaped this module -
+# the first two are read from the 1.2.0/stalwart-cli 2.0.0 source and the
+# live schema (`stalwart-cli describe`); the third was found only by actually
+# running a standalone 1.2.0 server outside a VM (slice E1 rehearsal) and
+# *contradicts* the design doc's own proposed fix, which is why the log is
+# the authority here, not the doc:
 #
-#  1. Stalwart keeps settings in two places. Keys matching `config.local-keys`
-#     (by default `store.*`, `directory.*`, `server.*`, `certificate.*`,
-#     `tracer.*`, `authentication.fallback-admin.*`, `cluster.*` and the five
-#     `storage.*` selectors) are read from the configuration file; everything
-#     else lives in its data store. The file still wins for the keys it sets -
-#     the database is merged with `config.keys.entry(key).or_insert(value)`
-#     (crates/common/src/manager/boot.rs) - but Stalwart logs one
-#     "Database key defined in local configuration" warning per such key at
-#     every start. Those warnings are expected here; they are the price of a
-#     declarative configuration, and `config.local-keys` is deliberately left
-#     alone (overriding it means restating upstream's defaults, and a key
-#     wrongly declared local is written back to the configuration file, which
-#     is in the read-only Nix store).
-#  2. Accounts are declarative with the `memory` directory
-#     (crates/directory/src/backend/memory/config.rs): `directory.<id>.type =
-#     "memory"` plus `principals.<id>.{name,class,email,secret,...}`, where the
-#     first `email` entry is the primary address and the rest are aliases. The
-#     passwords are read out of the file with a `%{file:...}%` macro, so no
-#     secret value is in the store. The price is that accounts can no longer be
-#     edited through the web interface: a mailbox is added here and applied.
-#  3. The configuration file carries no secret. `services.stalwart.credentials`
-#     hands the opnix files to systemd (read by PID 1, so the opnix files stay
-#     root-only, as in the Odoo module), and the pre-start script below copies
-#     them into a tmpfs under /run with the trailing newline removed, because
-#     Stalwart compares the file's bytes with the password as typed
-#     (crates/directory/src/core/secret.rs: the last branch of
-#     `verify_secret_hash` is `hashed_secret == secret`).
+#  1. Bootstrap. A blank `config.json` starts the server in bootstrap mode,
+#     where the only object reachable is the `Bootstrap` singleton. One
+#     `stalwart-cli apply` of it (authenticated as `STALWART_RECOVERY_ADMIN`,
+#     the unconditional fallback administrator - the structural analogue of
+#     0.15.5's `authentication.fallback-admin`) builds the real PostgreSQL
+#     store, writes config.json, and leaves bootstrap mode. Every start after
+#     the first answers the same update with "This operation is only allowed
+#     in bootstrap mode" - expected, not a failure.
+#  2. The main plan (Domain, Certificate, SystemSettings, NetworkListener,
+#     MtaStageAuth/Rcpt, Account, DkimSignature, Tracer, and the relay
+#     objects) is safe to run on every start: `upsert` matches an existing
+#     object on a stable key and only touches it if something differs;
+#     `reconcile` makes the given objects the *entire* set of that type,
+#     destroying anything else - used for NetworkListener and Certificate,
+#     which have no business key of their own (the schema's "label" property
+#     for Certificate is read-only, so an explicit `matchOn` is required; see
+#     tools/mailPlan.nix). `PasswordCredential.secret` is a plain string, not the
+#     `SecretText` File/EnvironmentVariable union every other secret-shaped
+#     field here is, so the rendered plan genuinely holds an account's
+#     plaintext password for the seconds between the prepare script
+#     substituting it in and `apply` reading the file - a real, narrow
+#     regression from 0.15.5's "no secret ever touches a rendered file",
+#     mitigated the same way 0.15.5 mitigates its own macro-target files:
+#     0400, tmpfs, built from a Nix-store *template* that carries a
+#     `@@secret:NAME@@` token, substituted by `jq`'s `walk()` immediately
+#     before `apply` runs and removed on the next start before being
+#     rewritten.
+#  3. A `NetworkListener`/`Certificate` change made through `apply` does not
+#     take live effect on the running process (confirmed in the port design's
+#     own spike, run 4: the registry write succeeded, but the journal never
+#     logged a listener bind for the new set - only `insert_safe_defaults`'
+#     own defaults, inserted on any start with zero NetworkListener objects,
+#     were ever actually bound). So the unit self-restarts once after the
+#     first main-plan apply that actually replaces those defaults - detected
+#     from `apply --json`'s own NDJSON output, not guessed: a `reconcile`
+#     that destroys pre-existing objects emits a second record with
+#     `"stage":"cleanup"`, which only happens the one time `insert_safe_defaults`'
+#     set is being replaced (every later start matches the existing,
+#     unchanged objects by their natural `name` and reports no cleanup at
+#     all - re-verified live, E1). Every later config change made through Nix
+#     already gets a process restart for free (the unit's ExecStart/config
+#     changed, so `nixos-rebuild switch` restarts it), and a certificate
+#     renewal already gets one from `stalwart-tls.service` below (unchanged
+#     from 0.15.5) - so this is the only place the module has to trigger its
+#     own restart.
+#
+#     The port design doc proposed a *different* fix for a related race
+#     (leaving bootstrap mode and the main plan becoming valid is not
+#     perfectly atomic: the very next apply can still answer "forbidden: the
+#     server is in bootstrap mode"): "a short bounded retry inside the apply
+#     script, between the two apply calls". Measured here, repeatedly, over
+#     more than 30 seconds in the same process: it does not clear. It only
+#     clears on a fresh process start (config.json already exists, so the new
+#     process is never in bootstrap mode at all) - exactly the "accident of
+#     systemd's restart behaviour" the design doc itself observed and set
+#     aside. So this module does not retry that error at all: the apply
+#     script treats it as a plain failure, `ExecStartPost` fails, and
+#     `Restart=on-failure` gives the unit the fresh process it actually needs.
+#     Treat this header note as superseding the design doc's "short bounded
+#     retry" line.
 #
 # Memory on hestia (3.8 GB shared with ~0.75 GB of base system, PostgreSQL and
-# Odoo's 2 G cgroup): `MemoryHigh` only, no `MemoryMax`. Over the limit the
-# kernel reclaims and throttles this cgroup instead of killing it, which for a
-# mail server means slow rather than lost. The number is an estimate (the
-# design's 0.15 to 0.3 GB, with the stores in PostgreSQL rather than in
-# Stalwart's own RocksDB, which is where a mail server usually spends its
-# memory); measure it and replace it.
+# Odoo's 2 G cgroup): `MemoryHigh` only, no `MemoryMax`, unchanged from
+# 0.15.5's reasoning (docs/mail.md) - the stores are in PostgreSQL, not in
+# Stalwart's own process, so there is little reason 1.x's floor should differ;
+# re-measure after the VM test and replace the number if it does not hold.
 {
   config,
   lib,
   pkgs,
+  upkgs,
   hostPlatform,
+  tools,
   ...
 }:
 let
   cfg = config.hosting.mail;
   secretPaths = config.services.onepassword-secrets.secretPaths;
+  plan = tools.mailPlan { inherit lib; };
+
+  stalwartPkg = upkgs.stalwart_1;
+  stalwartCli = upkgs.stalwart-cli;
 
   # The PostgreSQL database and role. Equal to the service user on purpose:
   # peer authentication over the unix socket maps the one to the other, and
   # `ensureDBOwnership` requires the database to be named after its owner.
   database = "stalwart";
+  stalwartUser = "stalwart";
+  stalwartGroup = "stalwart";
+  # DataStore.PostgreSql.poolMaxConnections, same value and reasoning as
+  # 0.15.5's `store.db.pool.max-connections`: against Odoo's db_maxconn and
+  # PostgreSQL's max_connections (the eval check holds the three together).
+  pgPoolMaxConnections = 8;
 
-  # Listeners. 25 takes mail from the internet, 587 is submission (authenticated
-  # over STARTTLS), 993 is IMAP over implicit TLS. No 465 (587 is enough for one
-  # sender and one relay, and 465 is blocked outbound on this host anyway), no
-  # plain 143, no POP3, no ManageSieve. The management interface, JMAP and the
-  # web interface share one HTTP listener on loopback.
+  # Listeners. Unchanged from 0.15.5: 25 takes mail from the internet, 587 is
+  # submission (authenticated over STARTTLS), 993 is IMAP over implicit TLS.
+  # No 465, no plain 143, no POP3, no ManageSieve. The management interface,
+  # JMAP and the web interface share one HTTP listener on loopback.
   smtpPort = 25;
   submissionPort = 587;
   imapsPort = 993;
@@ -74,14 +125,17 @@ let
     imapsPort
   ];
 
-  dataDir = config.services.stalwart.dataDir;
+  dataDir = "/var/lib/stalwart";
+  configFile = "${dataDir}/config.json";
   tlsDir = "${dataDir}/tls";
   dkimDir = "${dataDir}/dkim";
-  # tmpfs, created and removed with the unit (RuntimeDirectory below).
+  # tmpfs, created and removed with the unit.
   secretsDir = "/run/stalwart/secrets";
+  runtimeDir = "/run/stalwart";
 
   # opnix secret names must be camelCase, so derive them once and let the
-  # definition, the credential, the macro and the test share the derivation.
+  # definition, the credential, the plan template and the test share the
+  # derivation.
   camel =
     s:
     lib.concatMapStrings (w: lib.toUpper (builtins.substring 0 1 w) + builtins.substring 1 (-1) w) (
@@ -90,11 +144,6 @@ let
   accountSecret = login: "mailAccount${camel login}";
   adminSecret = "mailAdminPassword";
   relaySecret = "mailRelayPassword";
-
-  # `%{file:...}%` is expanded by Stalwart's configuration parser
-  # (crates/utils/src/config/mod.rs, macro classes env, file and cfg) after the
-  # file is read, so the store file holds the path and never the password.
-  secretMacro = name: "%{file:${secretsDir}/${name}}%";
 
   # Every secret this host hands to Stalwart, as opnix name -> opnix path.
   credentials =
@@ -107,40 +156,69 @@ let
     // lib.optionalAttrs (cfg.relay != null) { ${relaySecret} = secretPaths.${relaySecret}; };
 
   # The logins that may use any address of the domain as the envelope sender.
-  sendAsAny = lib.attrNames (lib.filterAttrs (_: a: a.sendAsAnyLocalAddress) cfg.accounts);
+  planAccounts = lib.mapAttrsToList (login: a: {
+    inherit login;
+    secretName = accountSecret login;
+    aliases = a.aliases;
+    sendAsAnyLocalAddress = a.sendAsAnyLocalAddress;
+    admin = a.admin;
+  }) cfg.accounts;
 
-  # `principals.<id>.email`: the first entry is the primary address, the
-  # others are aliases. No account carries the bare wildcard `@domain`: Odoo's
-  # documented default addressing has no domain-wide catch-all, so an address
-  # that matches no principal's address or alias is refused at RCPT time.
-  # Stalwart's own catch-all lookup (`session.rcpt.catch-all`, on by default)
-  # retries an unmatched address as `@<its domain>`
-  # (crates/common/src/addresses.rs, `to_catch_all`/`rcpt`), finds no principal
-  # with that address either, and the directory returns `RcptType::Invalid` -
-  # which `crates/smtp/src/inbound/rcpt.rs` answers
-  # `550 5.1.2 Mailbox does not exist.`. So the refusal needs no extra setting
-  # here, only the absence of a wildcard principal.
-  principals = lib.mapAttrs (
-    login: a:
-    {
-      name = login;
-      class = if a.admin then "admin" else "individual";
-      email = [ a.address ] ++ a.aliases;
-      secret = [ (secretMacro (accountSecret login)) ];
-    }
-    // lib.optionalAttrs (a.description != null) { description = a.description; }
-  ) cfg.accounts;
+  bootstrapPlanFile = pkgs.writeText "stalwart-bootstrap-plan.ndjson" (
+    lib.concatMapStringsSep "\n" builtins.toJSON (
+      plan.mkBootstrapPlan {
+        hostName = cfg.hostName;
+        domain = cfg.domain;
+        pgSocketDir = "/run/postgresql";
+        pgDatabase = database;
+        pgUser = database;
+        inherit pgPoolMaxConnections;
+      }
+    )
+    + "\n"
+  );
 
-  # A service's PATH is whatever systemd's default is, so both scripts below set
-  # their own; the tools that matter are named with their store path anyway.
-  # diffutils is in it for `cmp`, which NixOS does *not* put in a unit's default
-  # PATH: without it the export below silently never recognises an unchanged
-  # certificate and restarts Stalwart every time it runs.
+  # Holds `@@secret:mailAccount<Login>@@` tokens: substituted for the real
+  # password at runtime by the prepare script, into a file under /run that is
+  # never in the Nix store (see the module header for why this one field,
+  # unlike every other secret here, cannot be a `{"@type":"File",...}`
+  # reference).
+  mainPlanTemplateFile = pkgs.writeText "stalwart-main-plan.ndjson.in" (
+    lib.concatMapStringsSep "\n" builtins.toJSON (
+      plan.mkMainPlan {
+        domain = cfg.domain;
+        accounts = planAccounts;
+        inherit smtpPort submissionPort imapsPort;
+        httpBind = "127.0.0.1:${toString httpPort}";
+        certFile = "${tlsDir}/cert.pem";
+        keyFile = "${tlsDir}/key.pem";
+        dkimSelector = cfg.dkim.selector;
+        dkimKeyFile = "${dkimDir}/${cfg.dkim.selector}.key";
+        relay =
+          if cfg.relay == null then
+            null
+          else
+            {
+              inherit (cfg.relay) host port username;
+              authSecretFile = "${secretsDir}/${relaySecret}";
+            };
+      }
+    )
+    + "\n"
+  );
+
+  # A unit's PATH is whatever systemd's default is, so every script below sets
+  # its own; the tools that matter are named with their store path anyway.
   scriptPath = lib.makeBinPath [
     pkgs.coreutils
-    pkgs.diffutils
     pkgs.gnugrep
+    pkgs.jq
+    pkgs.curl
+    pkgs.openssl
+    config.systemd.package
   ];
+
+  cli = lib.getExe' stalwartCli "stalwart-cli";
 
   prepare = pkgs.writeShellScript "stalwart-prepare" ''
     set -euo pipefail
@@ -149,10 +227,11 @@ let
 
     install -d -m 0700 ${secretsDir}
 
-    # Every file this script writes is removed first: it then gives them a mode
-    # that does not allow writing, and a second start (the runtime directory
-    # survives a reload, the state directory survives everything) would
-    # otherwise fail to truncate its own output and take the unit down with it.
+    # Every file this script writes is removed first: it then gives them a
+    # mode that does not allow writing, and a second start (the runtime
+    # directory survives a reload, the state directory survives everything)
+    # would otherwise fail to truncate its own output and take the unit down
+    # with it.
     write_private() {
       rm -f "$1"
       cat > "$1"
@@ -174,50 +253,114 @@ let
       lib.attrNames credentials
     )}
 
-    # The DKIM key is generated here rather than in the store (a store path is
-    # world-readable) and persists in the state directory, so the published DNS
-    # record stays valid across rebuilds. Stalwart accepts both the PKCS#1 and
-    # the PKCS#8 encoding of an RSA key
-    # (crates/common/src/config/smtp/auth.rs: `from_rsa_pem` then
-    # `from_pkcs8_pem`), so whichever `openssl genrsa` writes is fine.
-    install -d -m 0700 ${dkimDir}
+    rm -f ${runtimeDir}/env
+    printf 'STALWART_RECOVERY_ADMIN=admin:%s\n' "$(cat ${secretsDir}/${adminSecret})" \
+      > ${runtimeDir}/env
+    chmod 0400 ${runtimeDir}/env
+
+    # The DKIM key, generated here rather than in the store (a store path is
+    # world-readable) and persisting in the state directory, so the published
+    # record stays valid across rebuilds - unchanged mechanism from 0.15.5.
+    # Stalwart's DkimSignature.privateKey accepts both the PKCS#1 and the
+    # PKCS#8 encoding, so whichever `openssl genrsa` writes is fine.
+    install -d -m 0700 -o ${stalwartUser} -g ${stalwartGroup} ${dkimDir}
     key=${dkimDir}/${cfg.dkim.selector}.key
     if [ ! -s "$key" ]; then
-      ${lib.getExe' pkgs.openssl "openssl"} genrsa -out "$key" ${toString cfg.dkim.keyBits}
+      openssl genrsa -out "$key" ${toString cfg.dkim.keyBits}
+      chown ${stalwartUser}:${stalwartGroup} "$key"
       chmod 0400 "$key"
-      echo "mail: generated a DKIM key in $key; publish ${dkimDir}/${cfg.dkim.selector}.dns as the DNS record" >&2
+      echo "mail: generated a DKIM key in $key; read its DNS record with: ${cli} --url http://127.0.0.1:${toString httpPort} --user admin --password <recovery admin password> get DkimSignature <id> (id from 'query DkimSignature'); docs/mail.md (E3)" >&2
     fi
 
-    # The value of the DNS TXT record, ready to paste (docs/mail.md). Rewritten
-    # on every start, so it always matches the key next to it.
-    # `openssl pkey` rather than `openssl rsa`, which writes "writing RSA key" to
-    # stderr on every run and would put that in the journal at every start.
-    {
-      printf 'v=DKIM1; k=rsa; p='
-      ${lib.getExe' pkgs.openssl "openssl"} pkey -in "$key" -pubout -outform PEM \
-        | grep -v -- '-----' | tr -d '\n'
-      printf '\n'
-    } | write_private ${dkimDir}/${cfg.dkim.selector}.dns 0444
+    # The main plan template, with every @@secret:...@@ token replaced by the
+    # real byte, JSON-escaped by jq's walk() so the substitution is safe
+    # whatever characters the password contains. Built fresh every start,
+    # 0400, under RuntimeDirectory (tmpfs, destroyed with the unit).
+    rm -f ${runtimeDir}/plan-main.ndjson
+    cp ${mainPlanTemplateFile} ${runtimeDir}/plan-main.ndjson.tmp
+    chmod 0600 ${runtimeDir}/plan-main.ndjson.tmp
+    ${lib.concatMapStringsSep "\n" (login: ''
+      value=$(cat ${secretsDir}/${accountSecret login})
+      jq -c --arg token ${lib.escapeShellArg "@@secret:${accountSecret login}@@"} --arg val "$value" \
+        'walk(if type == "string" and . == $token then $val else . end)' \
+        ${runtimeDir}/plan-main.ndjson.tmp > ${runtimeDir}/plan-main.ndjson.tmp2
+      mv ${runtimeDir}/plan-main.ndjson.tmp2 ${runtimeDir}/plan-main.ndjson.tmp
+    '') (lib.attrNames cfg.accounts)}
+    mv ${runtimeDir}/plan-main.ndjson.tmp ${runtimeDir}/plan-main.ndjson
+    chmod 0400 ${runtimeDir}/plan-main.ndjson
+  '';
+
+  # Run once as ExecStartPost, after Stalwart's own HTTP listener answers.
+  # Exits non-zero on any real failure, which is what makes `Restart=on-failure`
+  # give the unit the fresh process it needs for the bootstrap race in the
+  # header above - deliberately: a plan that stops applying correctly should
+  # stop the service looking healthy, not silently leave it half-configured.
+  apply = pkgs.writeShellScript "stalwart-apply" ''
+    set -euo pipefail
+    export PATH=${scriptPath}
+    export STALWART_URL=http://127.0.0.1:${toString httpPort}
+    export STALWART_USER=admin
+    export STALWART_PASSWORD="$(cat ${secretsDir}/${adminSecret})"
+    export HOME=${runtimeDir}/cli-home
+    install -d -m 0700 "$HOME"
+
+    for i in $(seq 1 60); do
+      if curl -s -o /dev/null http://127.0.0.1:${toString httpPort}/; then
+        break
+      fi
+      sleep 1
+    done
+
+    # Leaves bootstrap mode on the very first start. On every later start the
+    # registry is no longer "ephemeral" and this fails with "This operation is
+    # only allowed in bootstrap mode" - expected, not a bug, hence
+    # --continue-on-error and no `set -e` sensitivity to its exit status.
+    ${cli} --no-color apply --file ${bootstrapPlanFile} --continue-on-error || true
+
+    for i in $(seq 1 60); do
+      if curl -s -o /dev/null http://127.0.0.1:${toString httpPort}/; then
+        break
+      fi
+      sleep 1
+    done
+
+    out=${runtimeDir}/apply-main.json
+    rm -f "$out"
+    # Deliberately no --continue-on-error: an account whose password
+    # Authentication.minPasswordStrength refuses (zxcvbn; 1Password-generated
+    # passwords should clear it, a short hand-typed one during manual testing
+    # might not) must fail the unit loudly, not silently skip that account.
+    # stalwart-cli's own error already names the plan-local key
+    # (`acct-<login>`, never the password), which is why this script adds
+    # nothing more for that case.
+    if ! ${cli} --no-color apply --file ${runtimeDir}/plan-main.ndjson --json > "$out"; then
+      echo "mail: the main plan failed to apply; see the lines above and $out" >&2
+      cat "$out" >&2
+      exit 1
+    fi
+    cat "$out"
+
+    # The one case the module restarts itself for: a `reconcile` that just
+    # destroyed insert_safe_defaults' own listener set (the only time this
+    # happens - see the module header). Detected from apply's own NDJSON, not
+    # guessed. `systemd-run --no-block` so this doesn't deadlock waiting on its
+    # own unit's start transaction to finish.
+    if grep -q '"stage":"cleanup"' "$out" && grep -q '"object":"NetworkListener"' "$out"; then
+      echo "mail: NetworkListener's defaults were just replaced; scheduling one restart so the real listeners bind" >&2
+      systemd-run --no-block --quiet --unit=stalwart-restart-after-apply \
+        ${lib.getExe' config.systemd.package "systemctl"} try-restart stalwart.service
+    fi
   '';
 
   # Traefik owns 80 and 443 on this host, so Stalwart cannot answer an HTTP-01
   # or TLS-ALPN-01 challenge itself, and DNS-01 is out because the zone is
-  # edited by hand. So Traefik gets the certificate for the mail host (it is a
-  # public site below, which is what makes its resolver ask for the name) and
-  # this unit copies the pair out of Traefik's ACME store. The alternative -
-  # `security.acme` with `listenHTTP` on a loopback port and a Traefik route for
-  # `/.well-known/acme-challenge/` - cannot work: Traefik registers its own
-  # challenge router with `Priority: math.MaxInt`
-  # (3.7.13, pkg/provider/traefik/internal.go), so no file-provider router can
-  # take that path from it unless the entrypoint sets `allowACMEByPass`, which
-  # would put Traefik's own renewals at the mercy of our router instead.
-  #
-  # Failure modes: no DNS record for the mail host yet (or ACME failing) means
-  # no certificate in the store, this unit writes nothing, and Stalwart runs
-  # without a certificate - port 25 still takes mail in the clear, 587 refuses
-  # PLAIN and LOGIN (they need `is_tls`, see the submission section in
-  # docs/mail.md) and 993 fails the handshake. Traefik keeping the renewal to
-  # itself means the export is at most one `PathChanged` behind.
+  # edited by hand. Unchanged from 0.15.5: Traefik gets the certificate for the
+  # mail host (the public site below is what makes its resolver ask for the
+  # name) and this unit copies the pair out of Traefik's ACME store - see
+  # docs/mail.md for the full reasoning and failure modes, still accurate for
+  # 1.x (only the *destination* of the copy feeds a different object model
+  # now: a Certificate object's File-pointer fields, reconciled by the main
+  # plan above, rather than a `%{file:...}%` macro in a TOML file).
   acmeStore = config.hosting.traefik.public.acme.storage;
   exportTls = pkgs.writeShellScript "stalwart-tls-export" ''
     set -euo pipefail
@@ -229,11 +372,7 @@ let
       exit 0
     fi
 
-    # Recursive descent rather than "<resolver>.Certificates[]", so the export
-    # does not depend on the resolver's name. Traefik stores the PEM pair
-    # base64-encoded in `certificate` and `key` next to `domain.main` and
-    # `domain.sans` (3.7.13, pkg/provider/acme/provider.go, pkg/types/domains.go).
-    entry=$(${lib.getExe pkgs.jq} -c --arg h ${cfg.hostName} '
+    entry=$(jq -c --arg h ${cfg.hostName} '
       [ .. | objects
         | select((.domain|type) == "object" and has("certificate") and has("key"))
         | select(.domain.main == $h or ((.domain.sans // []) | index($h)))
@@ -244,12 +383,12 @@ let
       exit 0
     fi
 
-    install -d -m 0755 -o ${config.services.stalwart.user} -g ${config.services.stalwart.group} ${tlsDir}
+    install -d -m 0755 -o ${stalwartUser} -g ${stalwartGroup} ${tlsDir}
     tmp=$(mktemp -d --tmpdir=${tlsDir} .export.XXXXXX)
     trap 'rm -rf "$tmp"' EXIT
 
-    printf '%s' "$entry" | ${lib.getExe pkgs.jq} -r .certificate | base64 -d > "$tmp"/cert.pem
-    printf '%s' "$entry" | ${lib.getExe pkgs.jq} -r .key | base64 -d > "$tmp"/key.pem
+    printf '%s' "$entry" | jq -r .certificate | base64 -d > "$tmp"/cert.pem
+    printf '%s' "$entry" | jq -r .key | base64 -d > "$tmp"/key.pem
     if [ ! -s "$tmp"/cert.pem ] || [ ! -s "$tmp"/key.pem ]; then
       echo "mail: the entry for ${cfg.hostName} in ${acmeStore} has an empty certificate or key" >&2
       exit 1
@@ -259,19 +398,18 @@ let
       exit 0
     fi
 
-    # The certificate is public, the key is not; both are read by Stalwart.
-    chown ${config.services.stalwart.user}:${config.services.stalwart.group} "$tmp"/cert.pem "$tmp"/key.pem
+    chown ${stalwartUser}:${stalwartGroup} "$tmp"/cert.pem "$tmp"/key.pem
     chmod 0444 "$tmp"/cert.pem
     chmod 0400 "$tmp"/key.pem
     mv "$tmp"/cert.pem ${tlsDir}/cert.pem
     mv "$tmp"/key.pem ${tlsDir}/key.pem
     echo "mail: exported a new certificate for ${cfg.hostName}" >&2
 
-    # Stalwart reads the certificate once, when its configuration is parsed: it
-    # handles no SIGHUP (crates/utils/src/lib.rs, `wait_for_shutdown` listens
-    # for SIGTERM and SIGINT only). `GET /api/reload/certificate` would do it
-    # without a restart but needs an administrator's token over HTTP, so a
-    # restart it is - seconds of downtime, and a sending server retries.
+    # Certificate.certificate/privateKey are File pointers to this same path
+    # pair, so the main plan's reconcile never sees a change here (the path
+    # didn't change, only the bytes behind it) - the restart is what makes the
+    # fresh bytes take effect at all, same as 0.15.5's own reasoning: Stalwart
+    # reads a certificate once, at boot, and handles no SIGHUP.
     ${lib.getExe' config.systemd.package "systemctl"} try-restart stalwart.service
   '';
 
@@ -283,7 +421,12 @@ let
           type = lib.types.str;
           default = "${name}@${cfg.domain}";
           defaultText = lib.literalExpression ''"''${name}@''${config.hosting.mail.domain}"'';
-          description = "The mailbox's primary address; mail it sends is attributed to it.";
+          description = ''
+            The mailbox's primary address; mail it sends is attributed to it.
+            1.x computes this itself as `<login>@<domain>` (`Account.emailAddress`
+            is read-only) - this option can no longer point anywhere else, and
+            the module asserts that it still agrees with its own default.
+          '';
         };
         aliases = lib.mkOption {
           type = lib.types.listOf lib.types.str;
@@ -300,7 +443,7 @@ let
           type = lib.types.bool;
           default = false;
           description = ''
-            Exempt this login from `session.auth.must-match-sender`, so it may
+            Exempt this login from `MtaStageAuth.mustMatchSender`, so it may
             use an envelope sender it does not own. For Odoo, which sends on
             behalf of whatever address an invoice is issued from; a human
             mailbox never needs it.
@@ -309,12 +452,12 @@ let
         admin = lib.mkOption {
           type = lib.types.bool;
           default = false;
-          description = "Give the account Stalwart's administrator role (`class = \"admin\"`).";
+          description = "Give the account the built-in Admin role, so it may sign in to Stalwart's web interface.";
         };
         description = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
-          description = "What the mailbox is for; shown in Stalwart's interface.";
+          description = "What the mailbox is for; not currently rendered anywhere (Account has no 1.x field for it that this module writes - see the report).";
         };
         passwordReference = lib.mkOption {
           type = lib.types.str;
@@ -322,8 +465,12 @@ let
           defaultText = lib.literalExpression ''"op://Homelab/stalwart-account-''${name}/password"'';
           description = ''
             1Password reference (opnix) of the mailbox password. Fetched to a
-            root-only path, handed to the unit as a systemd credential and read
-            from a tmpfs copy by Stalwart; never in the store.
+            root-only path, handed to the unit as a systemd credential and
+            read from a tmpfs copy by the prepare script; never in the store.
+            Must clear Stalwart's `Authentication.minPasswordStrength` (zxcvbn)
+            - a 1Password-generated password should, a short hand-typed one
+            for manual testing might not, and the unit fails loudly (naming
+            the login, never the password) if it doesn't.
             `docs/hestia-odoo-mail-secrets.md` lists the items.
           '';
         };
@@ -366,10 +513,8 @@ lib.optionalAttrs hostPlatform.isLinux {
       type = lib.types.str;
       default = "vanwaaijproductions.com";
       description = ''
-        The mail domain. It is the domain of the accounts' addresses, which is
-        what makes Stalwart treat it as local (`is_local_domain`, built from the
-        addresses in the directory), the DKIM signing domain and the domain of
-        the delivery reports Stalwart sends.
+        The mail domain: `Domain.name`, which is the DKIM signing domain and
+        the domain of the delivery reports Stalwart sends.
       '';
     };
 
@@ -377,12 +522,12 @@ lib.optionalAttrs hostPlatform.isLinux {
       type = lib.types.str;
       default = "mail.vanwaaijproductions.com";
       description = ''
-        The mail host's own name: the EHLO name Stalwart announces when it
-        sends, the name in its SMTP greeting (`server.hostname`, which
-        `server.connect.hostname` and `session.connect.greeting` default to) and
-        the name on its TLS certificate. Needs an A record to this host, a
-        matching PTR record, and it becomes a public Traefik site so that the
-        certificate can be obtained at all.
+        The mail host's own name: `Bootstrap.defaultHostname` /
+        `SystemSettings.defaultHostname` (the EHLO name Stalwart announces
+        when it sends and the name in its SMTP greeting) and the name on its
+        TLS certificate. Needs an A record to this host, a matching PTR
+        record, and it becomes a public Traefik site so that the certificate
+        can be obtained at all.
       '';
     };
 
@@ -399,15 +544,17 @@ lib.optionalAttrs hostPlatform.isLinux {
         }
       '';
       description = ''
-        The mailboxes, by login name. Each becomes a principal of Stalwart's
-        `memory` directory, so the set here is the whole truth: an account that
-        is removed here is gone after the next start (its stored mail is not,
-        until the account is purged).
+        The mailboxes, by login name. Each becomes an `Account` (`User`) of
+        Stalwart's `Internal` directory, matched and updated (`upsert`) on
+        every start by `[name, domainId]`.
 
-        This module adds the three Odoo needs (`catchall`, `bounce` and the
-        submission account `odoo`); `docs/mail.md` shows how to add a human
-        mailbox. The login name is also part of an opnix secret name, so keep it
-        to lower-case letters, digits and dashes.
+        Unlike 0.15.5's `memory` directory, this is **not** reconciled: an
+        account removed here stops being updated, but is not deleted from
+        Stalwart (see tools/mailPlan.nix and the report). This module adds the
+        three Odoo needs (`catchall`, `bounce` and the submission account
+        `odoo`); `docs/mail.md` shows how to add a human mailbox. The login
+        name is also part of an opnix secret name, so keep it to lower-case
+        letters, digits and dashes.
       '';
     };
 
@@ -421,11 +568,15 @@ lib.optionalAttrs hostPlatform.isLinux {
         }
       '';
       description = ''
-        Where outgoing mail for other domains goes. When set, every message for
-        a domain that is not local is handed to this host with STARTTLS
-        required and authentication; when null, Stalwart looks up the
+        Where outgoing mail for other domains goes. When set, every message
+        for a domain that is not local is handed to this host with STARTTLS
+        required and authentication (`MtaRoute.Relay` + `MtaOutboundStrategy` +
+        `MtaTlsStrategy{startTls=Required}`); when null, Stalwart looks up the
         recipient's MX and delivers directly, which does not work from this
-        host while Hetzner blocks outbound port 25 (hence the warning).
+        host while Hetzner blocks outbound port 25 (hence the warning). Not
+        exercised by any VM test, 0.15.5 or 1.x: a VM relay can only have a
+        self-signed certificate, and Stalwart verifies against compiled-in
+        webpki roots only.
       '';
     };
 
@@ -436,9 +587,7 @@ lib.optionalAttrs hostPlatform.isLinux {
         The owner has had Hetzner lift the outbound port 25 limit for this
         host and checked it from hestia itself. Only silences the module's
         "no relay, Hetzner blocks 25" warning when `relay` is null; it does
-        not change anything Stalwart is given - direct delivery to other
-        domains' MX is Stalwart's own default whenever `relay` is null,
-        whether or not the limit is actually lifted.
+        not change anything Stalwart is given.
       '';
     };
 
@@ -459,10 +608,12 @@ lib.optionalAttrs hostPlatform.isLinux {
       type = lib.types.str;
       default = "384M";
       description = ''
-        `MemoryHigh` of stalwart.service - the point at which the kernel starts
-        reclaiming this cgroup hard instead of killing it. No `MemoryMax`: a
-        throttled mail server is slow, a killed one loses sessions. See the
-        header for where the number comes from.
+        `MemoryHigh` of stalwart.service - the point at which the kernel
+        starts reclaiming this cgroup hard instead of killing it. No
+        `MemoryMax`: a throttled mail server is slow, a killed one loses
+        sessions. See the module header for where the number comes from
+        (carried over unchanged from 0.15.5; re-measure once this runs for
+        real).
       '';
     };
 
@@ -472,21 +623,17 @@ lib.optionalAttrs hostPlatform.isLinux {
         default = "mail";
         description = ''
           The DKIM selector, i.e. the `<selector>._domainkey.<domain>` the
-          public key is published under. Changing it makes the pre-start script
-          generate a second key, and the old record can go once no mail signed
-          with it is in flight.
+          public key is published under (`DkimSignature.selector`). Changing
+          it makes the prepare script generate a second key, and the old
+          record can go once no mail signed with it is in flight.
         '';
       };
       keyBits = lib.mkOption {
         type = lib.types.ints.positive;
         default = 2048;
         description = ''
-          Size of the generated RSA key. 2048 is the size every verifier is
-          required to support, and the one the published record was measured
-          against: its value is 410 characters, which already spans two of DNS's
-          255-character strings (resolvers concatenate them, and Cloudflare's
-          interface splits a long value itself). 4096 doubles that, which some
-          DNS interfaces get wrong, for no gain a mail verifier cares about.
+          Size of the generated RSA key (`DkimSignature.privateKey`). 2048 is
+          the size every verifier is required to support.
         '';
       };
     };
@@ -495,9 +642,11 @@ lib.optionalAttrs hostPlatform.isLinux {
       type = lib.types.str;
       default = "op://Homelab/stalwart-admin/password";
       description = ''
-        1Password reference (opnix) of the password of Stalwart's fallback
-        administrator (`authentication.fallback-admin`, login `admin`), which is
-        how the queue and the logs are reached when no account can sign in.
+        1Password reference (opnix) of the password of Stalwart's recovery
+        administrator (`STALWART_RECOVERY_ADMIN`, login `admin`) - the
+        unconditional fallback login that also doubles as the one identity
+        that can complete bootstrap on a blank install. How the queue and the
+        logs are reached when no mailbox account can sign in.
       '';
     };
   };
@@ -529,6 +678,23 @@ lib.optionalAttrs hostPlatform.isLinux {
           ${lib.concatStringsSep ", " (lib.attrNames cfg.accounts)}.
         '';
       }
+      {
+        # 1.x computes Account.emailAddress as "<login>@<domain>" itself and
+        # has no field this module could point elsewhere - unlike 0.15.5,
+        # where `principals.<id>.email`'s first entry really was a free-form
+        # address. A mismatch here would silently do nothing in Stalwart,
+        # which is worse than failing the evaluation.
+        assertion = lib.all (login: cfg.accounts.${login}.address == "${login}@${cfg.domain}") (
+          lib.attrNames cfg.accounts
+        );
+        message = ''
+          hosting.mail.accounts.*.address can no longer differ from
+          "<login>@<domain>": Stalwart 1.x computes an account's primary
+          address itself from its login and domain (Account.emailAddress is
+          read-only) and has no field this module could set instead. Give the
+          mailbox a different login name, or add the address as an alias.
+        '';
+      }
     ];
 
     warnings = lib.optional (cfg.relay == null && !cfg.outbound25Open) ''
@@ -542,8 +708,8 @@ lib.optionalAttrs hostPlatform.isLinux {
 
     # The mailboxes Odoo needs. They are ordinary accounts on purpose: one
     # mechanism renders all of them, and the owner's own mailbox list (Q14) is
-    # added beside them. mkDefault throughout, so a host can redirect any of it
-    # without mkForce.
+    # added beside them. mkDefault throughout, so a host can redirect any of
+    # it without mkForce.
     hosting.mail.accounts = {
       catchall = {
         description = lib.mkDefault ''
@@ -560,259 +726,84 @@ lib.optionalAttrs hostPlatform.isLinux {
       };
     };
 
-    services.stalwart = {
-      enable = true;
-      # When this module was first enabled on a machine, which is what the
-      # option means. Not config.system.stateVersion: that one may be raised
-      # later, and it must not change where Stalwart keeps its data.
-      stateVersion = "26.05";
-
-      # Not `openFirewall`: it opens every port any listener binds, including
-      # the HTTP one on loopback (it reads the port off the bind address). The
-      # firewall below opens exactly the three that face the internet.
-      openFirewall = false;
-
-      inherit credentials;
-
-      settings = {
-        # One PostgreSQL store for everything: the data store, the blob store
-        # (so message bodies are in it too), the full-text index and the
-        # in-memory/lookup store, all of which `postgresql` can serve
-        # (crates/store/src/config.rs). The point is the backup: one logical
-        # dump of this database holds the mail, and the dump of Odoo's holds the
-        # invoices, so neither is a live copy of a file-backed database
-        # (RocksDB, which is upstream's default, cannot be copied while it
-        # runs). The name `db` is upstream's: the nixpkgs module declares a
-        # RocksDB store under it with mkDefault and points `storage.*` and
-        # `directory.internal.store` at the name, so replacing the table keeps
-        # all of that pointing at one store and leaves no RocksDB behind.
-        store.db = lib.mkForce {
-          type = "postgresql";
-          inherit database;
-          # A path, not a host name: tokio-postgres treats a bind address that
-          # starts with a slash as a unix socket directory (0.7.16,
-          # src/config.rs `host` -> `host_path`), which is what PostgreSQL's
-          # `local all all peer` line authenticates, so there is no database
-          # password to keep anywhere.
-          host = "/run/postgresql";
-          user = database;
-          # Against Odoo's db_maxconn and PostgreSQL's max_connections; the
-          # eval check holds the three together.
-          pool.max-connections = 8;
-          compression = "lz4";
-        };
-
-        # Upstream's defaults name "db" already; spelled out because a store
-        # this module did not write would be a silent second database.
-        storage = {
-          data = "db";
-          fts = "db";
-          blob = "db";
-          lookup = "db";
-          directory = "static";
-        };
-
-        # The accounts. `memory` is the only directory Stalwart 0.15.5 can take
-        # from a configuration file; `internal` (which the nixpkgs module also
-        # declares, and which stays as the migration path) keeps its principals
-        # in the database and is managed over HTTP instead.
-        directory.static = {
-          type = "memory";
-          inherit principals;
-        };
-
-        server = {
-          # The EHLO name and the greeting. Outgoing mail leaves as this host,
-          # from an address of `domain`, which is what SPF and DKIM are
-          # published for.
-          hostname = cfg.hostName;
-
-          listener = {
-            smtp = {
-              bind = [ "[::]:${toString smtpPort}" ];
-              protocol = "smtp";
-            };
-            # Authentication is required here and refused on 25: upstream's
-            # defaults are `session.auth.require = local_port != 25` and
-            # mechanisms PLAIN and LOGIN only when `is_tls`, so submission is
-            # authenticated and only after STARTTLS
-            # (crates/common/src/config/smtp/session.rs).
-            submission = {
-              bind = [ "[::]:${toString submissionPort}" ];
-              protocol = "smtp";
-            };
-            imaps = {
-              bind = [ "[::]:${toString imapsPort}" ];
-              protocol = "imap";
-              tls.implicit = true;
-            };
-            # The management API, JMAP and the web interface. Loopback only:
-            # Traefik reaches it from the same machine, and the public site
-            # below refuses every path to everyone else. Nothing here is
-            # anonymous - the API wants an access token and the fallback
-            # administrator's password is the one below.
-            http = {
-              bind = [ "127.0.0.1:${toString httpPort}" ];
-              protocol = "http";
-              tls.enable = false;
-            };
-          };
-        };
-
-        # The pair the export unit writes. `default = true` makes it the
-        # certificate for every name, which is right with one name on the host.
-        certificate.default = {
-          cert = "%{file:${tlsDir}/cert.pem}%";
-          private-key = "%{file:${tlsDir}/key.pem}%";
-          default = true;
-        };
-
-        # Reached through Traefik from loopback, so the client address Stalwart
-        # blocks and rate-limits on has to come from the forwarded header. The
-        # entrypoint does not trust a forwarded header from the internet
-        # (modules/server/hosting/traefik.nix), so what arrives is Traefik's own.
-        http.use-x-forwarded = true;
-
-        authentication.fallback-admin = {
-          user = "admin";
-          secret = secretMacro adminSecret;
-        };
-
-        # DKIM. The name is upstream's convention and not decoration: the
-        # default `auth.dkim.sign` is `['rsa-' + sender_domain, 'ed25519-' +
-        # sender_domain]` for a local sender domain, and a name that resolves to
-        # no signature is skipped, so this one signature signs everything this
-        # domain sends and no further setting is needed. The key is generated
-        # outside the store by the pre-start script; the headers it covers are
-        # upstream's default (From, To, Date, Subject, Message-ID).
-        signature."rsa-${cfg.domain}" = {
-          algorithm = "rsa-sha256";
-          private-key = "%{file:${dkimDir}/${cfg.dkim.selector}.key}%";
-          domain = cfg.domain;
-          selector = cfg.dkim.selector;
-        };
-
-        # Delivery reports and bounces come from this domain, rather than from
-        # whatever the public suffix list makes of the host name.
-        report.domain = cfg.domain;
-
-        # Stalwart's journal tracer (upstream's default, which stays for the
-        # priorities, so `journalctl -p err -u stalwart` keeps working) sends the
-        # detail of an event in fields named `details`, `reason` and `key`.
-        # journald only accepts field names made of A-Z, 0-9 and underscore, so
-        # it drops all of them and the journal keeps nothing but the one-line
-        # event description: "Configuration build error" without the key,
-        # "Resource error" without the URL. That was measured in the VM test,
-        # where it made the first failure unreadable. The console tracer writes
-        # the whole line, keys included, to stderr, which systemd puts in the
-        # journal. At `warn` it only repeats the lines that are worth reading
-        # twice - a warning or an error - and leaves the per-message traffic to
-        # the journal tracer alone.
-        tracer.stdout = {
-          type = "stdout";
-          level = "warn";
-          ansi = false;
-        };
-
-        # Two things the bundled spam filter resource switches on that this host
-        # should not do. Both are database keys, so setting them here costs one
-        # more "Database key defined in local configuration" warning each and the
-        # file still wins. The VM test (tests/hestia-mail-vm.nix) is how they were
-        # found: without these two lines Stalwart logs five error-level events at
-        # every single start.
-        #
-        #  - `asn.type = "resource"` (spam-filter-2.0.5/spam-filter.toml) makes
-        #    Stalwart fetch four CSV files from cdn.jsdelivr.net at every start
-        #    and again every `asn.expires` (1 day) - 8.6 MiB measured
-        #    2026-11-30, with `asn.max-size` allowing 100 MiB each - and keep the
-        #    parsed address-to-ASN/country tables in memory, inside a 384M
-        #    MemoryHigh on a 3.8 GB node. What it buys is an ASN and country
-        #    annotation for some spam rules. Not worth a boot-time dependency on
-        #    a CDN here; `"disable"` is upstream's own off switch
-        #    (crates/common/src/config/network.rs).
-        #    One start is not covered, and it cannot be from here: on the very
-        #    first start, while `version.spam-filter` is still missing from the
-        #    data store, Stalwart imports the whole resource into the live
-        #    configuration with `insert` rather than `or_insert`
-        #    (crates/common/src/manager/boot.rs), which overwrites this line for
-        #    that start only - so hestia downloads the four files once, ever,
-        #    and never again. Measured in the VM test, documented in
-        #    docs/mail.md. Pinning `version.spam-filter` here to skip the import
-        #    would also skip the forty-odd spam rules, which is worse.
-        #  - `spam-filter.pyzor.enable` defaults to true against the host
-        #    `public.pyzor.org` (crates/common/src/config/spamfilter.rs), which
-        #    sends a SHA-1 digest of the body of every incoming message to a
-        #    public third party over UDP. That is a decision about customer mail
-        #    rather than a default to inherit. One line to turn back on, and it
-        #    is in the owner's list; everything else in the spam filter stays on,
-        #    including the DNSBLs, SPF/DKIM/DMARC and the STWT rules.
-        asn.type = "disable";
-        spam-filter.pyzor.enable = false;
-      }
-      // lib.optionalAttrs (sendAsAny != [ ]) {
-        # Who may use an envelope sender they do not own. Upstream's default is
-        # "nobody" (`must-match-sender = true`), and `authenticated_as` is the
-        # login (crates/smtp/src/inbound/auth.rs), available at MAIL FROM.
-        session.auth.must-match-sender = [
-          {
-            "if" = lib.concatMapStringsSep " || " (n: "authenticated_as == '${n}'") sendAsAny;
-            "then" = "false";
-          }
-          { "else" = "true"; }
-        ];
-      }
-      // lib.optionalAttrs (cfg.relay != null) {
-        queue = {
-          route.relay = {
-            type = "relay";
-            address = cfg.relay.host;
-            inherit (cfg.relay) port;
-            protocol = "smtp";
-            # Upstream defaults this to true, which would expect TLS from the
-            # first byte; 587 is STARTTLS.
-            tls.implicit = false;
-            auth = {
-              username = cfg.relay.username;
-              secret = secretMacro relaySecret;
-            };
-          };
-          # STARTTLS is not optional towards the relay: it carries our
-          # credentials. A single value rather than upstream's if-block, so
-          # there is no "retry without TLS" path to fall down.
-          tls.relay.starttls = "require";
-          strategy = {
-            route = [
-              {
-                "if" = "is_local_domain('*', rcpt_domain)";
-                "then" = "'local'";
-              }
-              { "else" = "'relay'"; }
-            ];
-            tls = "'relay'";
-          };
-        };
-      };
+    users.users.${stalwartUser} = {
+      isSystemUser = true;
+      group = stalwartGroup;
     };
+    users.groups.${stalwartGroup} = { };
 
     systemd.services.stalwart = {
-      # The stores, the directory's principal ids and the queue all live in
-      # PostgreSQL, and postgresql.target also pulls in postgresql-setup, which
-      # is what creates this database and its role.
+      description = "Stalwart 1.x mail server (declarative via stalwart-cli apply)";
       after = [ "postgresql.target" ];
       requires = [ "postgresql.target" ];
-
-      # Export the certificate once at boot as well, before Stalwart reads its
-      # configuration: a renewal that happened while this host was down fires no
-      # path event. `wants`, not `requires`: no certificate yet is a degraded
-      # mail server, not a reason not to have one.
       wants = [ "stalwart-tls.service" ];
+      wantedBy = [ "multi-user.target" ];
 
       serviceConfig = {
-        # Merged with the nixpkgs module's own entry (which creates the data
-        # directory); neither depends on the other.
-        ExecStartPre = [ "${prepare}" ];
+        # Type=notify, not nixpkgs' own "simple": the 1.2.0 binary does call
+        # sd_notify(READY=1) once it is actually serving (confirmed by the
+        # port design's spike reaching `active` with this Type), matching the
+        # upstream-packaged systemd unit's own choice (design doc §1) rather
+        # than the 0.15.x-era nixpkgs module's.
+        Type = "notify";
+        ExecStartPre = "${prepare}";
+        ExecStart = "${stalwartPkg}/bin/stalwart --config=${configFile}";
+        ExecStartPost = "${apply}";
+        # "-": EnvironmentFile is (re-)read before every Exec* of this unit,
+        # including the ExecStartPre that creates this very file - it does not
+        # exist yet for that first read, and must not fail the unit.
+        EnvironmentFile = "-${runtimeDir}/env";
+        LoadCredential = map (n: "${n}:${secretPaths.${n}}") (lib.attrNames credentials);
+
+        User = stalwartUser;
+        Group = stalwartGroup;
+        StateDirectory = "stalwart";
+        CacheDirectory = "stalwart"; # the bundled web admin UI's own fetch-and-cache path
         RuntimeDirectory = "stalwart";
         RuntimeDirectoryMode = "0700";
+
+        AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
+        CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
+
+        # The rest of this block is nixpkgs' own `services.stalwart` hardening
+        # (`nixos/modules/services/mail/stalwart.nix`), ported as the design
+        # doc instructs ("nothing to reuse... beyond copying its hardening
+        # block... trivially ported") - unchanged from what that module has
+        # applied to Stalwart since 0.12.0.
+        KillMode = "process";
+        KillSignal = "SIGINT";
+        LimitNOFILE = 65536;
+        SyslogIdentifier = "stalwart";
+        DeviceAllow = [ "" ];
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        PrivateDevices = true;
+        PrivateUsers = false; # incompatible with CAP_NET_BIND_SERVICE
+        ProcSubset = "pid";
+        PrivateTmp = true;
+        ProtectClock = true;
+        ProtectControlGroups = true;
+        ProtectHome = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelModules = true;
+        ProtectKernelTunables = true;
+        ProtectProc = "invisible";
+        ProtectSystem = "strict";
+        RestrictAddressFamilies = [
+          "AF_INET"
+          "AF_INET6"
+          "AF_UNIX"
+        ];
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [
+          "@system-service"
+          "~@privileged"
+        ];
+        UMask = "0077";
 
         MemoryHigh = cfg.memoryHigh;
         # Between PostgreSQL's -500 and Odoo's +500 (hosting/odoo.nix): the
@@ -820,16 +811,31 @@ lib.optionalAttrs hostPlatform.isLinux {
         # top of it Odoo is the one that grows, so it is reached for first.
         OOMScoreAdjust = 200;
 
-        # The nixpkgs module already sandboxes this unit hard (ProtectSystem
-        # strict, MemoryDenyWriteExecute, @system-service minus @privileged, no
-        # capability but CAP_NET_BIND_SERVICE) and restarts it on failure after
-        # five seconds, which is left alone.
+        Restart = "on-failure";
+        RestartSec = 2;
+        TimeoutStartSec = 120;
       };
-      # Five failures in five minutes mean something restarting will not fix.
       unitConfig = {
+        # Five failures in five minutes mean something restarting will not
+        # fix - including the one deliberate self-restart from the module
+        # header, which counts against this budget like any other.
         StartLimitBurst = 5;
         StartLimitIntervalSec = 300;
       };
+    };
+
+    # Its own database and role in the PostgreSQL this host already runs for
+    # Odoo. The version is deliberately *not* set here - see 0.15.5's own
+    # reasoning in docs/mail.md, unchanged.
+    services.postgresql = {
+      enable = true;
+      ensureDatabases = [ database ];
+      ensureUsers = [
+        {
+          name = database;
+          ensureDBOwnership = true;
+        }
+      ];
     };
 
     # Read by PID 1 for the credentials above, hence root-owned.
@@ -860,34 +866,13 @@ lib.optionalAttrs hostPlatform.isLinux {
         };
       };
 
-    # Its own database and role in the PostgreSQL this host already runs for
-    # Odoo. The version is deliberately *not* set here: nixpkgs' own module
-    # defines `services.postgresql.package` with mkDefault in its config section
-    # (chosen from system.stateVersion), so a second mkDefault is a conflict of
-    # equal priorities and the host stops evaluating with "defined multiple
-    # times" - which hestia hid, because hosting/odoo.nix pins 17 without
-    # mkDefault and that plain definition outranks both. There is one cluster on
-    # the host, so whoever needs a specific major pins it (the Odoo module does);
-    # Stalwart does not care, and a mail-only host gets the one nixpkgs picks.
-    services.postgresql = {
-      enable = true;
-      ensureDatabases = [ database ];
-      ensureUsers = [
-        {
-          name = database;
-          ensureDBOwnership = true;
-        }
-      ];
-    };
-
     # Exactly the ports that face the internet. The HTTP listener is on
-    # loopback and stays out.
+    # loopback and stays out. Not `openFirewall` (there is no such option any
+    # more - this was always this module's own list, not nixpkgs' module's).
     networking.firewall.allowedTCPPorts = publicPorts;
 
     systemd.services.stalwart-tls = {
       description = "Export ${cfg.hostName}'s certificate from Traefik to Stalwart";
-      # Only useful once Traefik has run; `try-restart` makes the Stalwart
-      # restart a no-op while Stalwart is down.
       after = [ "traefik.service" ];
       serviceConfig = {
         Type = "oneshot";
@@ -895,8 +880,6 @@ lib.optionalAttrs hostPlatform.isLinux {
       };
     };
 
-    # Traefik writes the whole ACME store back whenever it obtains or renews a
-    # certificate, so watching the file catches a renewal without a timer.
     systemd.paths.stalwart-tls = {
       description = "Watch Traefik's ACME store for ${cfg.hostName}'s certificate";
       wantedBy = [ "multi-user.target" ];
@@ -906,13 +889,10 @@ lib.optionalAttrs hostPlatform.isLinux {
       };
     };
 
-    # The public site exists for one reason: a `Host(...)` router is what makes
-    # Traefik's Let's Encrypt resolver ask for this name, which is the
+    # The public site exists for one reason: a `Host(...)` router is what
+    # makes Traefik's Let's Encrypt resolver ask for this name, which is the
     # certificate Stalwart serves on 587 and 993. Nothing on it is served to
-    # the internet - `denyPathPrefixes = [ "/" ]` puts the whole host behind the
-    # loopback-only ipAllowList at priority 200, over the site's own router, so
-    # the management interface and JMAP answer the node and nobody else.
-    # `probePaths = [ ]` keeps the monitor from probing what always answers 403.
+    # the internet.
     hosting.traefik.public.sites.mail = {
       host = cfg.hostName;
       backend = "http://127.0.0.1:${toString httpPort}";
