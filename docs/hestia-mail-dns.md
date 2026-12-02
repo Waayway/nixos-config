@@ -68,7 +68,7 @@ cloud)** for every row - the column is not offered for MX and TXT.
 | 2 | `odoo` | A | `157.90.114.18` | DNS only | yes |
 | 3 | `@` | MX | `mail.vanwaaijproductions.com` priority **10** | - | yes |
 | 4 | `@` | TXT | `v=spf1 ip4:157.90.114.18 -all` | - | yes (see SPF) |
-| 5 | `mail._domainkey` | TXT | the value in `/var/lib/stalwart/dkim/mail.dns` on hestia (see DKIM) | - | yes |
+| 5 | `mail._domainkey` | TXT | the output of `scripts/stalwart-dkim-record.sh` on hestia (see DKIM) | - | yes |
 | 6 | `_dmarc` | TXT | `v=DMARC1; p=none; rua=mailto:thijs@vanwaaijproductions.com; fo=1` | - | yes |
 | 7 | `_smtp._tls` | TXT | `v=TLSRPTv1; rua=mailto:thijs@vanwaaijproductions.com` | - | optional |
 
@@ -110,54 +110,51 @@ to the apex A record, which is Cloudflare's proxy and refuses port 25.
 
 ### 4: SPF
 
-One TXT record at the apex, and the domain may have exactly one. **Two forms, because
-the right one depends on Q16 (the outgoing relay):**
+One TXT record at the apex, and the domain may have exactly one. **The direct-sending
+form is what is needed today** (owner decision, 2026-12-02: Hetzner lifted the outbound
+port 25 limit on hestia and `hosting.mail.relay` is `null`, `outbound25Open = true` in
+`hosts/servers/hestia.nix` - Stalwart delivers directly, not through a relay):
 
-- **While Stalwart sends through a relay on port 587** (today, and until Hetzner lifts
-  the port 25 limit) the mail leaves from the *relay's* addresses, so the relay's
-  include is what makes SPF pass:
+```
+v=spf1 ip4:157.90.114.18 -all
+```
 
-  ```
-  v=spf1 ip4:157.90.114.18 include:<the relay provider's SPF domain> -all
-  ```
+`-all` means "anything else is a forgery, reject it". If a relay is ever added back
+(`docs/mail.md`, "The relay and `outbound25Open`" - a config fallback, not removed),
+the mail leaves from the *relay's* addresses instead, and the record needs the relay's
+own `include:` term added, or SPF fails for everything the relay sends:
 
-  The `include:` term is **unknown until Q16 is answered**. Every provider documents it:
-  Mailgun `include:mailgun.org`, Postmark `include:spf.mtasv.net`, Brevo
-  `include:spf.brevo.com`, SendGrid `include:sendgrid.net`, Fastmail
-  `include:spf.messagingengine.com`, mijn.host/Strato `include:_spf.<their domain>`.
-  Take it from the provider's own documentation, not from this list.
-  `ip4:157.90.114.18` stays in: it costs nothing and it is already correct for the day
-  the relay is dropped.
+```
+v=spf1 ip4:157.90.114.18 include:<the relay provider's SPF domain> -all
+```
 
-- **Once hestia sends directly on port 25** (after the limit request), the relay's
-  include can go and the record is exactly what the brief decided:
+Every provider documents its own term: Mailgun `include:mailgun.org`, Postmark
+`include:spf.mtasv.net`, Brevo `include:spf.brevo.com`, SendGrid `include:sendgrid.net`,
+Fastmail `include:spf.messagingengine.com`, mijn.host/Strato `include:_spf.<their domain>`.
+Take it from the provider's own documentation, not from this list; `ip4:157.90.114.18`
+stays in either way.
 
-  ```
-  v=spf1 ip4:157.90.114.18 -all
-  ```
-
-`-all` means "anything else is a forgery, reject it". That is the right end state, and
-it is also the setting that bites hardest if the record is incomplete - a forgotten
-`include:` makes every message from the relay fail SPF. If mail has to flow on the
-first day and Q16's answer is fresh, publish `~all` (softfail) instead for the first
-few days, watch the DMARC reports arrive, then change the last term to `-all`. Do not
-leave it at `~all` permanently.
+That direct-sending form is also the setting that bites hardest if the record is
+incomplete - an SPF record with a term missing fails every message it should have
+authorised. If mail has to flow before DMARC reports have confirmed it, publish `~all`
+(softfail) for the first few days, watch the reports arrive, then change the last term
+to `-all`. Do not leave it at `~all` permanently.
 
 SPF counts **10 DNS lookups** maximum; one `include:` plus one `ip4:` is 1.
 
 ### 5: DKIM
 
 The module generates the key on the host at the first start (never in the Nix store,
-never in 1Password) and writes the finished record value next to it. The selector is
-`mail`, i.e. the record's name is `mail._domainkey`, because
-`hosting.mail.dkim.selector` defaults to `"mail"`
-(`modules/server/hosting/mail.nix`); the key is
-`/var/lib/stalwart/dkim/mail.key` and the record value is
-`/var/lib/stalwart/dkim/mail.dns` (`${dkimDir}/${cfg.dkim.selector}.{key,dns}` in that
-module's pre-start script). Read it on hestia:
+never in 1Password). The selector is `mail`, i.e. the record's name is
+`mail._domainkey`, because `hosting.mail.dkim.selector` defaults to `"mail"`
+(`modules/server/hosting/mail.nix`); the key is `/var/lib/stalwart/dkim/mail.key`.
+
+Stalwart 1.x has no DNS-record file beside the key any more (0.15.5's `mail.dns` is
+gone: the public key is a read-only field of a database object, not a file). Read it
+back with the script this slice adds, run on hestia as root:
 
 ```sh
-sudo cat /var/lib/stalwart/dkim/mail.dns
+sudo scripts/stalwart-dkim-record.sh
 ```
 
 It prints one line, which is the whole TXT value:
@@ -166,21 +163,31 @@ It prints one line, which is the whole TXT value:
 v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA…
 ```
 
-Paste it as the value of a TXT record named `mail._domainkey`. For the 2048-bit key the
-module generates the value is **410 characters**, which is more than DNS's 255-character
-string limit: resolvers concatenate multiple strings into one value, and Cloudflare's
-interface does that splitting itself - paste the whole line, do not split it by hand and
-do not insert spaces or line breaks. `scripts/check-hestia-mail-dns.sh` compares the
-`p=` it finds in DNS with nothing (it cannot see the host's key); to compare for real,
-run on hestia:
+(`docs/mail.md`, "DKIM" has what the script actually runs:
+`stalwart-cli query DkimSignature` to find the object's id, then
+`stalwart-cli get DkimSignature <id> --json`'s `publicKey` field, with
+`v=DKIM1; k=rsa; p=` prefixed by hand.) Paste it as the value of a TXT record named
+`mail._domainkey`. For the 2048-bit key the module generates the value is **410
+characters**, which is more than DNS's 255-character string limit: resolvers
+concatenate multiple strings into one value, and Cloudflare's interface does that
+splitting itself - paste the whole line, do not split it by hand and do not insert
+spaces or line breaks. `scripts/check-hestia-mail-dns.sh` compares the `p=` it finds in
+DNS with nothing (it cannot see the host's key); to compare for real, run on hestia:
 
 ```sh
-diff <(sudo cat /var/lib/stalwart/dkim/mail.dns) \
-     <(dig +short TXT mail._domainkey.vanwaaijproductions.com | tr -d '"' | tr -d ' ')
+diff <(sudo scripts/stalwart-dkim-record.sh) \
+     <(echo -n "v=DKIM1; k=rsa; p=" && dig +short TXT mail._domainkey.vanwaaijproductions.com | tr -d '"' | tr -d ' \n' && echo)
 ```
 
 (the `tr` is because `dig` prints the concatenated strings with quotes and a space
 between them.)
+
+`Domain.dnsZoneFile` (a read-only field that might look like a shortcut) is **not**
+used for this: checked live against a standalone 1.2.0 server, it is a generic BIND-zone
+template (wrong SPF mechanism, wrong DMARC policy and report address, SRV/MTA-STS/
+autoconfig records for services this deployment does not run) that stayed byte-for-byte
+identical before and after the real listener set was applied - the one record in it that
+is real is this same DKIM value, already covered more directly above.
 
 The record can only be added **after the first apply to hestia**, because the key does
 not exist before that. Mail still sends without it; it just arrives unsigned, which
@@ -262,9 +269,10 @@ No IPv6 PTR, because there is no IPv6 address (see the facts at the top).
 1. **Before the first apply:** records 1, 2 (A for `mail` and `odoo`). Traefik needs
    them to get its two certificates on the first start, and the mail module's
    certificate export has nothing to export until Traefik has one.
-2. **With them, or any time after:** 3 (MX), 4 (SPF, with the relay's include if Q16 is
-   answered), 6 (DMARC), 8 (PTR).
-3. **After the first apply**, once `/var/lib/stalwart/dkim/mail.dns` exists: 5 (DKIM).
+2. **With them, or any time after:** 3 (MX), 4 (SPF - the direct-sending form unless a
+   relay is added, see "4: SPF"), 6 (DMARC), 8 (PTR).
+3. **After the first apply**, once `scripts/stalwart-dkim-record.sh` has something to
+   print: 5 (DKIM).
 4. **When you feel like it:** 7 (TLS-RPT).
 5. **Then** run `scripts/check-hestia-mail-dns.sh` and expect all-PASS, and send a
    message to a Gmail address and to an Outlook address and read the "show original" /

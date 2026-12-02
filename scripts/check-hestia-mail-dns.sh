@@ -173,7 +173,7 @@ fi
 dkim_name="$selector._domainkey.$domain"
 dkim=$(one_txt "$dkim_name" "v=DKIM1")
 if [ -z "$dkim" ]; then
-  fail "DKIM" "$dkim_name has no v=DKIM1 TXT record (read the value from /var/lib/stalwart/dkim/$selector.dns on hestia)"
+  fail "DKIM" "$dkim_name has no v=DKIM1 TXT record (read the value on hestia with scripts/stalwart-dkim-record.sh $selector)"
 else
   p=$(printf '%s' "$dkim" | sed -n 's/.*[; ]*p=\([A-Za-z0-9+/=]*\).*/\1/p')
   if [ "${#p}" -lt 200 ]; then
