@@ -114,16 +114,12 @@ add them in. The checklist here is only the list of actions; check the result wi
 - [ ] **TXT `mail._domainkey`** = the one line in `/var/lib/stalwart/dkim/mail.dns` on
       hestia (410 characters; paste it whole, Cloudflare splits it). Only possible
       **after** the first apply, because the host generates the key then.
-- [ ] **TXT `_dmarc` → `v=DMARC1; p=none; rua=mailto:thijs@vanwaaij.com; fo=1`**, and
+- [ ] **TXT `_dmarc` → `v=DMARC1; p=none; rua=mailto:thijs@vanwaaijproductions.com; fo=1`**, and
       then the upgrade path in `docs/hestia-mail-dns.md`: two clean weeks → `quarantine`,
       two to four more → `reject`.
-- [ ] **TXT `vanwaaijproductions.com._report._dmarc` in the `vanwaaij.com` zone, value
-      `v=DMARC1`.** This is the easy one to miss: without it no reporter sends the
-      aggregate reports that the `p=none` period exists to collect (RFC 7489 §7.1),
-      because the `rua` address is in another domain.
 - [ ] **PTR for `157.90.114.18` → `mail.vanwaaijproductions.com`** in the Hetzner
       console. Today it is `static.18.114.90.157.clients.your-server.de`.
-- [ ] Optional, any time: **TXT `_smtp._tls` → `v=TLSRPTv1; rua=mailto:thijs@vanwaaij.com`**.
+- [ ] Optional, any time: **TXT `_smtp._tls` → `v=TLSRPTv1; rua=mailto:thijs@vanwaaijproductions.com`**.
 - [x] **File the Hetzner port 25 request** - the text to send is at the bottom of
       `docs/hestia-mail-dns.md`. Both machines in this zone are Hetzner
       (`*.clients.your-server.de`), so if hestia shares that account the one-month age

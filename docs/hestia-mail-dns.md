@@ -69,21 +69,15 @@ cloud)** for every row - the column is not offered for MX and TXT.
 | 3 | `@` | MX | `mail.vanwaaijproductions.com` priority **10** | - | yes |
 | 4 | `@` | TXT | `v=spf1 ip4:157.90.114.18 -all` | - | yes (see SPF) |
 | 5 | `mail._domainkey` | TXT | the value in `/var/lib/stalwart/dkim/mail.dns` on hestia (see DKIM) | - | yes |
-| 6 | `_dmarc` | TXT | `v=DMARC1; p=none; rua=mailto:thijs@vanwaaij.com; fo=1` | - | yes |
-| 7 | `_smtp._tls` | TXT | `v=TLSRPTv1; rua=mailto:thijs@vanwaaij.com` | - | optional |
-
-And one record in **another zone**, `vanwaaij.com`, which record 6 does not work without:
-
-| # | Zone | Name | Type | Value | Required |
-|---|---|---|---|---|---|
-| 8 | `vanwaaij.com` | `vanwaaijproductions.com._report._dmarc` | TXT | `v=DMARC1` | yes, with record 6 as written |
+| 6 | `_dmarc` | TXT | `v=DMARC1; p=none; rua=mailto:thijs@vanwaaijproductions.com; fo=1` | - | yes |
+| 7 | `_smtp._tls` | TXT | `v=TLSRPTv1; rua=mailto:thijs@vanwaaijproductions.com` | - | optional |
 
 Not DNS, but in the same job:
 
 | # | Where | What | Required |
 |---|---|---|---|
-| 9 | Hetzner Cloud console | reverse DNS (PTR) of `157.90.114.18` = `mail.vanwaaijproductions.com` | yes |
-| 10 | Hetzner support | the port 25 limit request (text at the bottom) | yes, for direct sending |
+| 8 | Hetzner Cloud console | reverse DNS (PTR) of `157.90.114.18` = `mail.vanwaaijproductions.com` | yes |
+| 9 | Hetzner support | the port 25 limit request (text at the bottom) | yes, for direct sending |
 
 Do **not** add a record for `webmail` yet: no webmail is installed (the owner has not
 chosen one), and the wildcard already answers for that name. Same for `autodiscover`
@@ -195,17 +189,17 @@ with the DMARC policy below (`p=none`) is survivable but not good. Add it the sa
 ### 6: DMARC
 
 ```
-_dmarc.vanwaaijproductions.com.  TXT  "v=DMARC1; p=none; rua=mailto:thijs@vanwaaij.com; fo=1"
+_dmarc.vanwaaijproductions.com.  TXT  "v=DMARC1; p=none; rua=mailto:thijs@vanwaaijproductions.com; fo=1"
 ```
 
 - `p=none` to start: **report, do not act**. Nothing of this set-up has ever sent a
   message to a real recipient, so a policy that tells the world to reject anything that
   fails would turn a single mistake (a forgotten SPF include, an unsigned path through
   Odoo) into lost invoices.
-- `rua=` is where the daily aggregate reports go. `thijs@vanwaaij.com` is a mailbox that
-  **exists today** - that zone has Google Workspace MX records (`aspmx.l.google.com`),
-  measured 2026-11-30 - which is why it is the address here rather than something at
-  `vanwaaijproductions.com`.
+- `rua=` is where the daily aggregate reports go: `thijs@vanwaaijproductions.com`, on this server, so
+  no record in another zone is needed (the owner chose this on 2026-12-02: all mail
+  stays on hestia). The mailbox must exist, because unknown recipients are refused. Expect
+  one report mail per sending domain per day (Google, Microsoft, ...).
 - `fo=1` asks for a failure report on any individual failure, not only when both SPF and
   DKIM fail. Low volume domain, so the extra reports are a few per week at most.
 - No `ruf=` (forensic reports): almost nobody sends them and they contain message
@@ -233,7 +227,7 @@ to move to `-all` plus a narrower include, not a reason to delay DMARC.
 ### 7: TLS-RPT (optional)
 
 ```
-_smtp._tls.vanwaaijproductions.com.  TXT  "v=TLSRPTv1; rua=mailto:thijs@vanwaaij.com"
+_smtp._tls.vanwaaijproductions.com.  TXT  "v=TLSRPTv1; rua=mailto:thijs@vanwaaijproductions.com"
 ```
 
 Asks senders to report failed TLS connections to this domain's MX. Useful exactly once:
@@ -241,32 +235,9 @@ the week after the certificate export (`stalwart-tls.service`) is first exercise
 a silent failure would otherwise only show up as mail that stops arriving. It costs one
 report mail per sending domain per day, so add it, read it for a month, and remove it if
 it is noise. RFC 8460 defines no external-destination authorisation record, unlike
-DMARC's (record 8), so `thijs@vanwaaij.com` needs nothing extra here - if reports never
-arrive, that assumption is the first thing to check.
+DMARC's external-destination one, and `thijs@vanwaaijproductions.com` is inside this domain anyway, so nothing extra is needed.
 
-### 8: the DMARC external-destination record
-
-This is the one that gets forgotten. `rua=mailto:thijs@vanwaaij.com` asks senders to
-post reports about `vanwaaijproductions.com` to a mailbox in **another** domain, and
-RFC 7489 §7.1 makes the reporter verify that the other domain agrees. So in the
-`vanwaaij.com` zone:
-
-```
-vanwaaijproductions.com._report._dmarc.vanwaaij.com.  TXT  "v=DMARC1"
-```
-
-Without it, conforming reporters (Google included) simply send no reports and nothing
-says why, which makes the two-week wait in step 2 above impossible to pass.
-
-The alternative is to put the `rua` in the mail domain itself
-(`rua=mailto:dmarc@vanwaaijproductions.com`), which needs no authorisation record at
-all. It is not the recommendation here because that address does not have a mailbox of
-its own: it would land in `catchall@`, which is the mailbox **Odoo fetches over IMAP**
-(`docs/mail.md`), so every daily report would appear in Odoo as an incoming message with
-a zipped XML attachment. Once Q14 gives the domain a real human mailbox, moving the `rua`
-there and dropping record 8 is a fine simplification.
-
-### 9: reverse DNS (PTR), in the Hetzner console
+### 8: reverse DNS (PTR), in the Hetzner console
 
 Today:
 
@@ -292,7 +263,7 @@ No IPv6 PTR, because there is no IPv6 address (see the facts at the top).
    them to get its two certificates on the first start, and the mail module's
    certificate export has nothing to export until Traefik has one.
 2. **With them, or any time after:** 3 (MX), 4 (SPF, with the relay's include if Q16 is
-   answered), 6 (DMARC), 8 (the `_report._dmarc` record in `vanwaaij.com`), 9 (PTR).
+   answered), 6 (DMARC), 8 (PTR).
 3. **After the first apply**, once `/var/lib/stalwart/dkim/mail.dns` exists: 5 (DKIM).
 4. **When you feel like it:** 7 (TLS-RPT).
 5. **Then** run `scripts/check-hestia-mail-dns.sh` and expect all-PASS, and send a
