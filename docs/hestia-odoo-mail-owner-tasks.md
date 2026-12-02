@@ -57,12 +57,13 @@ slices append to this file.
 - [ ] **rDNS (PTR) for hestia's IPv4 (and IPv6) set to `mail.vanwaaijproductions.com`**
       in the Hetzner console. Without a matching PTR, Gmail and Outlook reject or
       spam-file everything this host sends, whatever SPF and DKIM say.
-- [ ] **Decide Q16, the outgoing relay**, and then set `hosting.mail.relay` in
-      `hosts/servers/hestia.nix` and create `stalwart-relay`. Until then the module
-      prints a warning on every build and outgoing mail will queue and expire:
-      Hetzner blocked outbound 25 and 465 on this host (measured 2026-11-30); the owner filed the limit request on 2026-12-02 and outbound 25 was open again when checked the same day (`outbound25Open = true` in the host file).
-      Needs an account whose sender domain verification covers
-      `vanwaaijproductions.com`.
+- [x] **Q16, the outgoing relay (resolved 2026-12-02): no relay, for now.** Hetzner
+      lifted the outbound port 25 limit on hestia (checked from the host itself: a real
+      220 banner from `gmail-smtp-in.l.google.com:25`); `hosting.mail.relay` stays
+      `null` and `hosting.mail.outbound25Open = true` in `hosts/servers/hestia.nix`, so
+      Stalwart delivers directly. `relay` stays in the module as a config fallback
+      (`docs/mail.md`, "The relay and `outbound25Open`") - if Gmail or Outlook later
+      junk mail from this host's own IP, set it and create `stalwart-relay`.
 - [x] **File the Hetzner port 25 limit request** once the account is old enough and
       has a paid invoice (about 2026-12-11 by the design's reckoning, and the limit
       is per account - see Q17). That is what eventually replaces the relay.
@@ -76,20 +77,36 @@ slices append to this file.
 
 ## Mail (slice B1): after the first apply
 
+- [ ] **Expect the unit to restart itself two to four times in the first few seconds.**
+      Stalwart 1.x's own `stalwart.service` deliberately fails its first one or two
+      starts on a from-scratch deploy (leaving "bootstrap mode", then replacing the
+      server's own default listener set) before settling - this is by design, not a
+      problem; `docs/mail.md`, "How the unit starts" has the exact sequence and what
+      the journal shows for it. It resolves in single-digit seconds, well inside the
+      unit's own restart budget. It should **not** trip any monitoring alert: a unit
+      cycling through `Restart=on-failure` never actually reaches systemd's `failed`
+      state (checked directly - `node_systemd_unit_state{state="failed"}` stays at 0
+      throughout an on-failure auto-restart loop; only `StartLimitBurst` being
+      exhausted would make that happen), and hestia is not even wired into the
+      monitor's `failed-unit` rule yet regardless (see "Monitoring" below) - so there is
+      nothing to silence here, only something to recognise if seen in the log.
 - [ ] **Publish the DKIM record.** The host generates the key itself at the first
-      start; read the record's value with
-      `sudo cat /var/lib/stalwart/dkim/mail.dns` and add it to Cloudflare as a TXT
-      record on `mail._domainkey.vanwaaijproductions.com`.
+      start; read the record's value on hestia with
+      `sudo scripts/stalwart-dkim-record.sh` (Stalwart 1.x has no DNS-record file to
+      `cat` any more) and add it to Cloudflare as a TXT record on
+      `mail._domainkey.vanwaaijproductions.com`.
 - [ ] The rest of the DNS records (MX, SPF, DMARC, MTA-STS, TLS-RPT, autoconfig) are
       slice B2's job: it generates the exact list.
 - [ ] **Enter the mail settings in Odoo once** (outgoing server, alias domain,
       the two incoming servers): `docs/mail.md`, "How Odoo is wired".
 - [ ] **Measure Stalwart's memory** (`systemctl status stalwart`, `systemd-cgtop -m`)
-      and replace the estimate in `hosting.mail.memoryHigh`, as for Odoo.
+      and replace the estimate in `hosting.mail.memoryHigh`, as for Odoo - not yet
+      re-measured under 1.x (the port's own VM run did not capture it).
 - [ ] **Decide the webmail** (the owner dislikes Roundcube, so nothing is installed).
-      `hosting.mail.webmail` exists only to reserve the name and fails the
-      evaluation if set; whatever is chosen gets its own module and its own public
-      site for `webmail.vanwaaijproductions.com`.
+      The plan is **Bulwark Lite**, served by Stalwart itself as an `Application` at
+      `/webmail` (a later slice, E3b) - `hosting.mail.webmail` exists only to reserve
+      the name today and fails the evaluation if set; whatever actually lands gets its
+      own public site for `webmail.vanwaaijproductions.com`.
 
 ## DNS (slice B2.1): the records, in `docs/hestia-mail-dns.md`
 

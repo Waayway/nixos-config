@@ -35,9 +35,20 @@ Create them all before promoting this branch: without one of them `opnix-secrets
 fails and `stalwart.service` refuses to start (the pre-start script exits 1 rather
 than letting an account keep an empty password).
 
+**Password strength:** every mailbox account's password is checked server-side
+(zxcvbn) the moment the module applies it - a weak one is refused with an error naming
+the account, never the value (`docs/mail.md`, "Secrets and the password-strength
+rule"). A 1Password-generated password clears it; a short hand-typed one for manual
+testing might not. The one item this does **not** apply to is `stalwart-admin` below:
+it authenticates through `STALWART_RECOVERY_ADMIN`, a separate, unconditional check
+that never goes through account validation at all (checked live against a standalone
+server: a bootstrap completed with the literal password `password123`, which the
+same server refuses outright for a mailbox account) - 1Password's own generation is
+what keeps it strong here, not the server.
+
 | Item | Field | What it is | Who creates it | Read by |
 |---|---|---|---|---|
-| `stalwart-admin` | `password` | Stalwart's fallback administrator (login `admin`): how the queue, the logs and the web interface are reached when no mailbox can sign in. Long and generated; nobody types it except in that situation. | Owner, before the first apply | `stalwart.service` (systemd credential `mailAdminPassword`) |
+| `stalwart-admin` | `password` | Stalwart's recovery administrator (login `admin`, via `STALWART_RECOVERY_ADMIN`): the unconditional identity that completes the one-time setup on a blank install **and** the fallback administrator afterwards - how the queue, the logs and the web interface are reached when no mailbox can sign in. The same one identity, both roles. Long and generated; nobody types it except in those situations. | Owner, before the first apply | `stalwart.service` (systemd credential `mailAdminPassword`) |
 | `stalwart-account-catchall` | `password` | Password of the `catchall@vanwaaijproductions.com` mailbox - Odoo's reply address, and where a declared Odoo alias (e.g. `invoices@`) is delivered. No domain-wide catch-all: an address nothing claims is refused, not delivered here. Odoo signs in with it over IMAP. | Owner, before the first apply | `stalwart.service` (`mailAccountCatchall`), and typed into Odoo once |
 | `stalwart-account-bounce` | `password` | Password of the `bounce@vanwaaijproductions.com` mailbox (delivery failures). Odoo signs in with it over IMAP. | Owner, before the first apply | `stalwart.service` (`mailAccountBounce`), and typed into Odoo once |
 | `stalwart-account-odoo` | `password` | Password of the `odoo@vanwaaijproductions.com` submission account, which Odoo authenticates with on port 587. Nothing reads its mailbox. | Owner, before the first apply | `stalwart.service` (`mailAccountOdoo`), and typed into Odoo once |

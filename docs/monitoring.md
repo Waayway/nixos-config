@@ -54,11 +54,16 @@ What watches the homelab, where it runs, and how to change it. Design:
     (`tools.publicSitesFrom`; hestia's Odoo portal, `docs/odoo.md`) by its public
     name, and records the certificate's expiry (`probe_ssl_earliest_cert_expiry`).
   - Public mail ports: the same exporter opens a TCP connection every 5 minutes to each
-    port a host with `hosting.mail` binds to the internet - hestia's 25, 587 and 993,
-    read from Stalwart's own listeners, so a port that module adds or drops changes the
-    probes with it. Two jobs, because one blackbox module cannot be both plain TCP and
-    TLS: `mail` (module `tcp_connect`) for 25 and 587, `mail-tls` (module `tcp_tls`,
-    which does the handshake and verifies the name) for the implicit-TLS listener, 993.
+    port a host with `hosting.mail` binds to the internet - hestia's 25, 587 and 993.
+    Which *hosts* get probed is still read from the flake (`hosting.mail.enable`), but
+    the port numbers themselves are a hardcoded constant in `exporters.nix`, not read
+    back from the module: Stalwart 1.x (slice E1) dropped `services.stalwart` entirely,
+    so there is no longer a rendered `services.stalwart.settings` for anything to read
+    those ports from - mail.nix's own listener ports are unexposed `let` constants now,
+    same as the module's other internals. Two jobs, because one blackbox module cannot
+    be both plain TCP and TLS: `mail` (module `tcp_connect`) for 25 and 587, `mail-tls`
+    (module `tcp_tls`, which does the handshake and verifies the name) for the
+    implicit-TLS listener, 993.
     That handshake is the only thing that watches the certificate Stalwart really serves,
     which a unit of its own exports from Traefik's ACME store (`docs/mail.md`) and which
     can therefore go stale while the web sites are fine.
