@@ -100,22 +100,37 @@ let
 
   hestia = nixosConfigurations.hestia.config;
   mail = hestia.hosting.mail;
-  # Stalwart's listeners, independently of how exporters.nix reads them.
-  binds = lib.concatMap (
-    l:
-    map (b: {
-      bind = b;
-      tls = l.tls.implicit or false;
-    }) l.bind
-  ) (lib.attrValues hestia.services.stalwart.settings.server.listener);
-  addrOf = b: lib.concatStringsSep ":" (lib.init (lib.splitString ":" b));
+  # portOf (string "host:port" -> port) is defined below, beside addrOf's old
+  # home, and used on probe target strings; bindPort is the same idea for the
+  # {port;tls;} records below, kept separate so neither call site silently
+  # takes the other's input shape.
   portOf = b: lib.toInt (lib.last (lib.splitString ":" b));
-  loopback = b: lib.hasPrefix "127." (addrOf b) || addrOf b == "[::1]";
-  publicBinds = lib.filter (x: !(loopback x.bind)) binds;
-  publicPorts = sorted (map (x: portOf x.bind) publicBinds);
-  tlsPorts = sorted (map (x: portOf x.bind) (lib.filter (x: x.tls) publicBinds));
-  plainPorts = sorted (map (x: portOf x.bind) (lib.filter (x: !x.tls) publicBinds));
-  loopbackPorts = map (x: portOf x.bind) (lib.filter (x: loopback x.bind) binds);
+  bindPort = x: x.port;
+  # Stalwart's listeners. Hardcoded, same reason and same values as
+  # modules/server/monitoring/exporters.nix's own mailListeners (slice E1:
+  # Stalwart 1.x has no `services.stalwart.settings` any more to read this
+  # back from - mail.nix's listener ports are unexposed `let` constants).
+  # Was "independently of how exporters.nix reads them" before that port;
+  # now both share the same hardcoded source, so this only still checks that
+  # the probe wiring agrees with it, not that it was derived correctly.
+  publicBinds = [
+    {
+      port = 25;
+      tls = false;
+    }
+    {
+      port = 587;
+      tls = false;
+    }
+    {
+      port = 993;
+      tls = true;
+    }
+  ];
+  publicPorts = sorted (map bindPort publicBinds);
+  tlsPorts = sorted (map bindPort (lib.filter (x: x.tls) publicBinds));
+  plainPorts = sorted (map bindPort (lib.filter (x: !x.tls) publicBinds));
+  loopbackPorts = [ 8080 ];
 
   mailTargets = targetsOf "mail" ++ targetsOf "mail-tls";
   probedPorts = sorted (map portOf mailTargets);

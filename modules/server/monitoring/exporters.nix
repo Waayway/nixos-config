@@ -74,21 +74,27 @@ let
     _: c: c.config ? hosting && c.config.hosting ? mail && c.config.hosting.mail.enable
   ) inputs.self.nixosConfigurations;
 
-  bindAddr = b: lib.concatStringsSep ":" (lib.init (lib.splitString ":" b));
-  bindPort = b: lib.toInt (lib.last (lib.splitString ":" b));
-  isLoopback = b: lib.hasPrefix "127." (bindAddr b) || bindAddr b == "[::1]";
-
-  # { port; tls; } per public mail listener. `tls` is the listener's own implicit-TLS
-  # setting, not a guess from the port number, so 993 is probed with TLS because it is
-  # configured that way.
-  mailListeners =
-    c:
-    lib.concatMap (
-      l:
-      map (b: { port = bindPort b; } // { tls = l.tls.implicit or false; }) (
-        lib.filter (b: !(isLoopback b)) l.bind
-      )
-    ) (lib.attrValues c.config.services.stalwart.settings.server.listener);
+  # { port; tls; } per public mail listener. Hardcoded, not read back from the module:
+  # slice E1 (Stalwart 1.x) dropped services.stalwart entirely - mail.nix's own listener
+  # ports and their implicit-TLS-ness are unexposed `let` constants now (same as that
+  # module's port numbers already are elsewhere, e.g. tests/hestia-mail.nix), so there is
+  # nothing left in any host's config to read this back from. Unchanged values from
+  # 0.15.5: smtp and submission start in cleartext (587 is STARTTLS, not implicit),
+  # imaps is implicit TLS from the first byte.
+  mailListeners = _: [
+    {
+      port = 25;
+      tls = false;
+    }
+    {
+      port = 587;
+      tls = false;
+    }
+    {
+      port = 993;
+      tls = true;
+    }
+  ];
 
   # Port 25 is probed by **address**: it is the address the MX record and the reverse DNS
   # are about, and probing it directly keeps a DNS mistake from looking like a dead mail
