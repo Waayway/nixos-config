@@ -60,10 +60,10 @@ slices append to this file.
 - [ ] **Decide Q16, the outgoing relay**, and then set `hosting.mail.relay` in
       `hosts/servers/hestia.nix` and create `stalwart-relay`. Until then the module
       prints a warning on every build and outgoing mail will queue and expire:
-      Hetzner blocks outbound 25 and 465 on this host (measured 2026-11-30).
+      Hetzner blocked outbound 25 and 465 on this host (measured 2026-11-30); the owner filed the limit request on 2026-12-02 and outbound 25 was open again when checked the same day (`outbound25Open = true` in the host file).
       Needs an account whose sender domain verification covers
       `vanwaaijproductions.com`.
-- [ ] **File the Hetzner port 25 limit request** once the account is old enough and
+- [x] **File the Hetzner port 25 limit request** once the account is old enough and
       has a paid invoice (about 2026-12-11 by the design's reckoning, and the limit
       is per account - see Q17). That is what eventually replaces the relay.
 - [x] **Q14, the mailbox list (answered 2026-11-30):** `thijs@` (the owner's own
@@ -124,7 +124,7 @@ add them in. The checklist here is only the list of actions; check the result wi
 - [ ] **PTR for `157.90.114.18` → `mail.vanwaaijproductions.com`** in the Hetzner
       console. Today it is `static.18.114.90.157.clients.your-server.de`.
 - [ ] Optional, any time: **TXT `_smtp._tls` → `v=TLSRPTv1; rua=mailto:thijs@vanwaaij.com`**.
-- [ ] **File the Hetzner port 25 request** - the text to send is at the bottom of
+- [x] **File the Hetzner port 25 request** - the text to send is at the bottom of
       `docs/hestia-mail-dns.md`. Both machines in this zone are Hetzner
       (`*.clients.your-server.de`), so if hestia shares that account the one-month age
       requirement is probably already met (Q17).

@@ -47,11 +47,14 @@
     # Odoo (docs/mail.md). Mailboxes (Q14): the three Odoo needs (catchall, bounce,
     # odoo) plus `thijs` and `noreply`. `noreply` is the submission login for the
     # owner's web apps (587, STARTTLS); nobody reads its mailbox.
-    # `hosting.mail.relay` is still null (Q16), which the module warns about because
-    # Hetzner blocks outbound 25 on this host. The open items are in
+    # No relay: hestia delivers directly. Hetzner lifted the outbound 25 limit on
+    # this host (checked from hestia on 2026-12-02: a real 220 banner from
+    # gmail-smtp-in.l.google.com:25), hence `outbound25Open`. If Gmail or Outlook
+    # later junk the mail, set `relay` (docs/mail.md). The open items are in
     # docs/hestia-odoo-mail-owner-tasks.md.
     hosting.mail = {
       enable = true;
+      outbound25Open = true;
       domain = "vanwaaijproductions.com";
       hostName = "mail.vanwaaijproductions.com";
       accounts = {
