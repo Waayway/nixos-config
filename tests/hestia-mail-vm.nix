@@ -415,8 +415,13 @@ in
       # Matches hosts/servers/hestia.nix as of 2026-12-02: no relay (see the
       # header - a VM relay can only ever present a self-signed certificate),
       # and outbound25Open so the module's own "Hetzner blocks 25" warning
-      # does not fire for a reason that no longer applies to hestia.
-      outbound25Open = true;
+      # does not fire for a reason that no longer applies to hestia. webmail
+      # matches hestia too (slice E3b): the real pinned release, really
+      # fetched at build time (a fixed-output derivation, so this VM's own
+      # closure build needs network once, the same way every other
+      # `fetchurl`/`fetchFromGitHub` in this flake does) and really served
+      # from the Nix store with no further network access at runtime.
+      webmail = "bulwark";
     };
 
     services.onepassword-secrets.secretPaths = lib.mapAttrs (_: file: "${file}") secretFiles;
@@ -431,6 +436,7 @@ in
       mailprobe
       pkgs.openssl
       pkgs.iproute2
+      pkgs.curl
       # Reads DKIM back the way an operator would (docs/mail.md, E3): there is
       # no file in the state directory for it any more.
       upkgs.stalwart-cli
@@ -477,6 +483,7 @@ in
       # Still real options, unlike the constants above.
       selector = host.hosting.mail.dkim.selector;
       dkimKey = "${dkimDir}/${selector}.key";
+      bulwarkVersion = host.hosting.mail.bulwark.version;
 
       unit = host.systemd.services.stalwart.serviceConfig;
       prepareScript = unit.ExecStartPre;
@@ -1012,6 +1019,96 @@ in
           assert "DKIM-Signature:" in raw, raw[:2000]
           assert f"d={DOMAIN}" in raw, raw[:2000]
           assert "s=${selector}" in raw, raw[:2000]
+
+      with subtest(
+          "Bulwark Lite: the Application is mounted at /webmail, and JMAP answers a signed-in account on the same origin"
+      ):
+          BULWARK_VERSION = "${bulwarkVersion}"
+          machine.succeed(
+              "curl -s -D /tmp/webmail-headers.txt -o /tmp/webmail-index.html"
+              " http://127.0.0.1:${toString httpPort}/webmail/"
+          )
+          headers = machine.succeed("cat /tmp/webmail-headers.txt")
+          print(headers)
+          assert headers.splitlines()[0].strip().endswith("200"), headers
+          assert "content-type: text/html" in headers.lower(), headers
+          body = machine.succeed("cat /tmp/webmail-index.html")
+          assert BULWARK_VERSION in body, (
+              f"served index.html does not carry the pinned Bulwark version {BULWARK_VERSION}"
+          )
+
+          # "A request for /webmail is redirected to /webmail/" (LITE-README.md
+          # "Choosing the prefix").
+          redirect_code = machine.succeed(
+              "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${toString httpPort}/webmail"
+          ).strip()
+          redirect_to = machine.succeed(
+              "curl -s -o /dev/null -w '%{redirect_url}' http://127.0.0.1:${toString httpPort}/webmail"
+          ).strip()
+          print(f"/webmail -> {redirect_code} {redirect_to}")
+          assert redirect_code.startswith("3"), redirect_code
+          assert redirect_to.endswith("/webmail/"), redirect_to
+
+          # The JMAP session resource, over HTTP Basic auth directly against
+          # the same origin Bulwark Lite talks to - the brief's own fallback
+          # ("a plain curl-style JMAP basic-auth request is acceptable if
+          # that is what Lite does") for "sign in the way the browser client
+          # does it": Bulwark's real token exchange (/api/auth, /auth/token,
+          # see below) is Stalwart's own endpoint, undocumented by Bulwark.
+          session = machine.succeed(
+              "curl -s -u 'catchall:${passwords.catchall}'"
+              " http://127.0.0.1:${toString httpPort}/jmap/session"
+          )
+          print(session)
+          session_json = json.loads(session)
+          assert "apiUrl" in session_json, session_json
+
+          wrong_code = machine.succeed(
+              "curl -s -o /dev/null -w '%{http_code}' -u 'catchall:wrong-password'"
+              " http://127.0.0.1:${toString httpPort}/jmap/session"
+          ).strip()
+          assert wrong_code == "401", wrong_code
+
+          well_known_code = machine.succeed(
+              "curl -s -o /dev/null -w '%{http_code}' -u 'catchall:${passwords.catchall}'"
+              " http://127.0.0.1:${toString httpPort}/.well-known/jmap"
+          ).strip()
+          print(f".well-known/jmap -> {well_known_code}")
+          assert well_known_code in ("200", "301", "302", "307", "308"), well_known_code
+
+          # Observational only, deliberately not a hard assertion: Bulwark's
+          # real sign-in path (LITE-README.md "Sign-in": passwords go to
+          # Stalwart's own /api/auth and are exchanged at /auth/token) is
+          # Stalwart's own endpoint, not documented by Bulwark and not
+          # otherwise exercised anywhere in this repo - a guessed request
+          # shape must not fail this suite. This prints what the live server
+          # actually said, so the report states that rather than assuming it.
+          api_auth_code = machine.succeed(
+              "curl -s -o /tmp/api-auth.json -w '%{http_code}'"
+              " -H 'Content-Type: application/json'"
+              " -d '{\"username\":\"catchall@${domain}\",\"password\":\"${passwords.catchall}\"}'"
+              " http://127.0.0.1:${toString httpPort}/api/auth"
+          ).strip()
+          print(
+              f"/api/auth -> {api_auth_code}: {machine.succeed('cat /tmp/api-auth.json')}"
+          )
+
+          # Restarting again must not make the Application/Action ops this
+          # module now sends on every start (mail.nix header: "cheap enough
+          # to run unconditionally on every start") log anything new - the
+          # idempotency story the design doc asked for, now covering this
+          # object too.
+          before_restart = stalwart_errors()
+          machine.succeed("systemctl restart stalwart")
+          machine.wait_for_unit("stalwart.service")
+          wait_until_ready()
+          still_mounted = machine.succeed(
+              "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${toString httpPort}/webmail/"
+          ).strip()
+          assert still_mounted == "200", still_mounted
+          added = [line for line in stalwart_errors() if line not in before_restart]
+          bad = [line for line in added if not any(marker in line for marker in KNOWN_MARKERS)]
+          assert not bad, f"unexpected new error-level entries after re-mounting Bulwark: {bad}"
 
       with subtest("the certificate export is idempotent, and a renewal restarts once"):
           started = stalwart_started()

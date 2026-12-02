@@ -52,6 +52,17 @@ let
   submissionPort = 587;
   imapsPort = 993;
   httpPort = 8080;
+  # Same mirroring, for mail.nix's own `webmailPublicPathPrefixes` constant -
+  # used below only to check the module wires its own list onto the site, not
+  # to independently re-derive what Bulwark actually needs (that is the module
+  # comment's job, sourced from the real Bulwark docs).
+  webmailPublicPathPrefixes = [
+    "/webmail"
+    "/.well-known/jmap"
+    "/jmap"
+    "/api/auth"
+    "/auth"
+  ];
 
   plan = tools.mailPlan { inherit lib; };
 
@@ -70,6 +81,27 @@ let
     admin = a.admin;
   }) cfg.accounts;
 
+  # Recomputed from the same options mail.nix itself reads (cfg.bulwark.{version,hash}),
+  # not echoed: `fetchurl` is a fixed-output derivation, so this is the same store path
+  # mail.nix's own `bulwarkZip` resolves to whenever the hash option agrees - evaluating
+  # it (unlike building it) never fetches anything, so this stays build-free here.
+  webmailAppOf =
+    c:
+    if c.webmail == "bulwark" then
+      {
+        description = "Bulwark Webmail";
+        resourceUrl = "file://${
+          pkgs.fetchurl {
+            url = "https://github.com/bulwarkmail/webmail/releases/download/${c.bulwark.version}/bulwark-lite-stalwart.zip";
+            hash = c.bulwark.hash;
+          }
+        }";
+        urlPrefix = "/webmail";
+      }
+    else
+      null;
+  webmailApp = webmailAppOf cfg;
+
   mainPlan = plan.mkMainPlan {
     domain = cfg.domain;
     accounts = planAccounts;
@@ -87,6 +119,7 @@ let
           inherit (cfg.relay) host port username;
           authSecretFile = "/run/stalwart/secrets/mailRelayPassword";
         };
+    inherit webmailApp;
   };
   bootstrapPlan = plan.mkBootstrapPlan {
     hostName = cfg.hostName;
@@ -110,6 +143,8 @@ let
   routeOp = opOfType "MtaRoute";
   tlsStrategyOp = opOfType "MtaTlsStrategy";
   outboundOp = opOfType "MtaOutboundStrategy";
+  appOp = opOfType "Application";
+  actionOp = opOfType "Action";
 
   domainValue = lib.head (lib.attrValues domainOp.value);
   accountValues = accountOp.value;
@@ -176,6 +211,7 @@ let
       inherit (relayedCfg.relay) host port username;
       authSecretFile = "/run/stalwart/secrets/mailRelayPassword";
     };
+    webmailApp = webmailAppOf relayedCfg;
   };
   relayedRouteOp = lib.findFirst (op: op.object == "MtaRoute") null relayedPlan;
   relayedOutboundOp = lib.findFirst (op: op.object == "MtaOutboundStrategy") null relayedPlan;
@@ -194,6 +230,14 @@ let
   # this file still proves the warning can actually fire, now that hestia's
   # own real configuration no longer does.
   limitNotLifted = extend [ { hosting.mail.outbound25Open = lib.mkForce false; } ];
+
+  # The webmail-off case, for comparison against hestia's own real value
+  # (hosts/servers/hestia.nix, 2026-12-02: "bulwark") - proves the allow-list
+  # collapses back to "deny everything" exactly as it did before this slice
+  # when no webmail is configured, rather than assuming it from reading the
+  # module once.
+  noWebmail = extend [ { hosting.mail.webmail = lib.mkForce null; } ];
+  noWebmailSite = noWebmail.hosting.traefik.public.sites.mail;
 
   off = nixosConfigurations.iris.config;
 in
@@ -240,11 +284,45 @@ assert
   ];
 
 # the public site: it points at the loopback HTTP backend and carries the mail
-# host's name, and serves nothing to the internet
+# host's name. hestia has a webmail configured (2026-12-02), so the site is now
+# an allow-list of exactly the paths Bulwark needs - not "deny / with holes" -
+# and the webmail-off case (noWebmail) is what still proves "serves nothing to
+# the internet" as a concrete module behaviour, independent of hestia's own
+# current value.
 assert site.host == cfg.hostName;
 assert site.backend == "http://127.0.0.1:${toString backendPort}";
-assert lib.any (d: lib.hasPrefix d "/") site.denyPathPrefixes;
-assert site.probePaths == [ ];
+assert cfg.webmail == "bulwark";
+assert sorted site.allowPathPrefixes == sorted webmailPublicPathPrefixes;
+assert site.denyPathPrefixes == [ ];
+assert site.probePaths == [ "/webmail/" ];
+assert site.responseHeaders."X-Content-Type-Options" == "nosniff";
+assert lib.hasInfix "frame-ancestors" site.responseHeaders."Content-Security-Policy";
+# never a wholesale script-src/default-src here: Bulwark's own entry document
+# carries its own CSP meta tag already (module comment), and a header that also
+# restricted script-src could collide with it.
+assert !(lib.hasInfix "script-src" site.responseHeaders."Content-Security-Policy");
+
+assert noWebmailSite.allowPathPrefixes == [ ];
+assert lib.any (d: lib.hasPrefix d "/") noWebmailSite.denyPathPrefixes;
+assert noWebmailSite.probePaths == [ ];
+assert noWebmailSite.responseHeaders == { };
+
+# the Application + Action/UpdateApps ops: present and correct when a webmail is
+# configured, absent entirely (not half-written) otherwise - mirrored from the
+# same cfg.bulwark.{version,hash} options mail.nix itself reads, via the same
+# fixed-output fetchurl call (webmailAppOf above), not echoed.
+assert webmailApp != null;
+assert appOp != null;
+assert actionOp != null;
+assert appOp."@type" == "upsert";
+assert appOp.matchOn == [ "urlPrefix" ];
+assert (lib.head (lib.attrValues appOp.value)).description == webmailApp.description;
+assert (lib.head (lib.attrValues appOp.value)).resourceUrl == webmailApp.resourceUrl;
+assert lib.hasPrefix "file:///nix/store/" webmailApp.resourceUrl;
+assert (lib.head (lib.attrValues appOp.value)).urlPrefix == { "/webmail" = true; };
+assert actionOp."@type" == "create";
+assert (lib.head (lib.attrValues actionOp.value))."@type" == "UpdateApps";
+assert webmailAppOf noWebmail.hosting.mail == null;
 
 # secrets: every credential the unit loads is an opnix item of the Homelab
 # vault, root-owned, mode 0400, and readable only by this unit; no credential

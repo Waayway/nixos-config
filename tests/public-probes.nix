@@ -177,12 +177,17 @@ assert
 assert lib.all (
   sc: sites ? ${sc.labels.site} && sites.${sc.labels.site}.declaredBy == sc.labels.host
 ) (job "public").static_configs;
-# Odoo's login page is probed; the mail host, whose site exists only to get a certificate
-# and answers 403 to everyone, is not
+# Odoo's login page is probed; the mail host's site exists mostly to get a
+# certificate and answers 403 to everyone, except its webmail (slice E3b,
+# 2026-12-02): exactly `/webmail/` is probed, nothing else on that host
 assert lib.elem "https://${hestia.hosting.traefik.public.sites.odoo.host}/web/login" (
   targetsOf "public"
 );
-assert !(lib.any (t: lib.hasInfix mail.hostName t) (targetsOf "public"));
+assert mail.webmail == "bulwark";
+assert lib.elem "https://${mail.hostName}/webmail/" (targetsOf "public");
+assert lib.all (t: !(lib.hasInfix mail.hostName t) || lib.hasSuffix "/webmail/" t) (
+  targetsOf "public"
+);
 
 # the mail jobs exist exactly when a host runs the mail server, and between them they
 # probe exactly the ports it binds to the internet
