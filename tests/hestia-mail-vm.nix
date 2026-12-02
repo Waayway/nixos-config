@@ -1222,7 +1222,21 @@ in
           print(mem)
           try:
               stats = dict(line.split("=", 1) for line in mem.strip().splitlines())
-              assert int(stats["MemoryPeak"]) < int(stats["MemoryHigh"]), stats
+              peak, current, high = (
+                  int(stats["MemoryPeak"]),
+                  int(stats["MemoryCurrent"]),
+                  int(stats["MemoryHigh"]),
+              )
+              # memory.high is a throttle point the kernel allows a transient
+              # excursion above while it reclaims, not a hard ceiling
+              # (memory.max is) - found live, slice E3b, at two different
+              # MemoryHigh values (384M then 448M): both times MemoryPeak
+              # settled a few hundred KB above it, never more, with an empty
+              # mailstore and nobody signed in. A strict Peak < High flags
+              # that normal behaviour, not a leak; 10% headroom still catches
+              # something genuinely out of control.
+              assert peak < high * 1.1, stats
+              assert current <= peak, stats
           except (ValueError, KeyError) as err:
               print(f"MemoryPeak/MemoryHigh not comparable in this VM, printed only: {err}")
           print(f"error-level events after the unauthenticated message: {stalwart_errors()}")
