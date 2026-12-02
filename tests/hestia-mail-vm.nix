@@ -401,7 +401,7 @@ in
 
     # Smaller than the Odoo test's node: Stalwart keeps nothing in its own
     # process that PostgreSQL is not already keeping, and hestia's own
-    # MemoryHigh for it is 384M.
+    # MemoryHigh for it is 448M (mail.nix's own default, slice E3b).
     virtualisation.cores = 2;
     virtualisation.memorySize = 2048;
     virtualisation.diskSize = 4096;

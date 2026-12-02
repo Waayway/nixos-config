@@ -110,8 +110,11 @@
 # Memory on hestia (3.8 GB shared with ~0.75 GB of base system, PostgreSQL and
 # Odoo's 2 G cgroup): `MemoryHigh` only, no `MemoryMax`, unchanged from
 # 0.15.5's reasoning (docs/mail.md) - the stores are in PostgreSQL, not in
-# Stalwart's own process, so there is little reason 1.x's floor should differ;
-# re-measure after the VM test and replace the number if it does not hold.
+# Stalwart's own process, so there is little reason 1.x's floor should differ.
+# Raised from 384M to 448M in slice E3b: live, serving Bulwark Lite's cached
+# bundle alone (an empty mailstore, nobody signed in) already peaked within a
+# few hundred KB of the old 384M ceiling; re-measure again once this runs for
+# real, with a real mailbox in actual use.
 #
 # Owner decision 2026-12-02: `accounts.<name>.description` is dropped
 # entirely (E1 kept it as a documented no-op; 1.x's Account has no field for
@@ -747,14 +750,17 @@ lib.optionalAttrs hostPlatform.isLinux {
 
     memoryHigh = lib.mkOption {
       type = lib.types.str;
-      default = "384M";
+      default = "448M";
       description = ''
         `MemoryHigh` of stalwart.service - the point at which the kernel
         starts reclaiming this cgroup hard instead of killing it. No
         `MemoryMax`: a throttled mail server is slow, a killed one loses
         sessions. See the module header for where the number comes from
-        (carried over unchanged from 0.15.5; re-measure once this runs for
-        real).
+        (carried over unchanged from 0.15.5 at 384M; raised to 448M in
+        slice E3b - live, an empty-mailstore VM with Bulwark Lite mounted
+        peaked at ~384.5 MiB, over the old ceiling by itself, before any
+        real signed-in use of the webmail; re-measure again once this runs
+        for real).
       '';
     };
 
