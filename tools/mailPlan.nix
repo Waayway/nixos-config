@@ -250,13 +250,24 @@ in
           # unchanged in spirit: authentication is required on every listener
           # that is not the plain inbound SMTP one.
           require = constExpr "local_port != ${toString smtpPort}";
+          # 0.15.5's own comment for this exact exemption named its source:
+          # "`authenticated_as` is the login (crates/smtp/src/inbound/auth.rs),
+          # available at MAIL FROM" - true there, but 1.x's `Internal`
+          # directory computes `Account.emailAddress` as `<login>@<domain>`
+          # itself (no separate login-vs-address distinction any more -
+          # mail.nix's own header), so `authenticated_as` may now hold the
+          # full address instead of the bare login. Matching both forms here
+          # is the honest fix until one is confirmed live and the other
+          # deleted (see the report for which).
           mustMatchSender =
             if sendAsAny == [ ] then
               constExpr "true"
             else
               ifExpr [
                 {
-                  if_ = lib.concatMapStringsSep " || " (m: "authenticated_as == '${m}'") sendAsAny;
+                  if_ = lib.concatMapStringsSep " || " (
+                    m: "authenticated_as == '${m}' || authenticated_as == '${m}@${domain}'"
+                  ) sendAsAny;
                   then_ = "false";
                 }
               ] "true";
