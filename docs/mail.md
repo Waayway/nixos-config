@@ -542,17 +542,22 @@ certificate, which would mean turning off the very check that matters to test it
 
 ## Memory
 
-`hosting.mail.memoryHigh` defaults to `448M` (`MemoryHigh` of `stalwart.service`; no
+`hosting.mail.memoryHigh` defaults to `256M` (`MemoryHigh` of `stalwart.service`; no
 `MemoryMax` - a throttled mail server is slow, a killed one loses sessions).
 `OOMScoreAdjust = 200`: between PostgreSQL's `-500` and Odoo's `+500`, so of the two
-services on top of the database, Odoo (the one that grows) is reached for first. Carried
-over from 0.15.5's reasoning (384M) - the stores are in PostgreSQL, not in Stalwart's
-own process, so there is little reason 1.x's floor should differ - but slice E3b's VM
-run measured `MemoryPeak` for the first time under 1.x and found it already close to
-the old 384M ceiling with an empty mailstore, nobody signed in, Bulwark Lite's bundle
-merely mounted: raised to 448M. Still **not** measured against a real mailbox in actual
-use (`docs/hestia-odoo-mail-owner-tasks.md` already has the item to measure it for real
-on hestia and feed the number back).
+services on top of the database, Odoo (the one that grows) is reached for first.
+Slice E3b measured the cgroup's own `memory.stat` for the first time under 1.x,
+with both Applications mounted and an empty mailstore: `anon`+`shmem` (Stalwart's
+real, non-reclaimable footprint, excluding file cache) was ~113 MiB, up from
+0.15.5's own measured floor of ~38 MiB - the likely growth is the Applications'
+resources (Bulwark Lite's bundle, the spam filter), not a leak. `MemoryPeak` looked
+much higher and tracked whatever `MemoryHigh` was raised to (384M, then 448M) in
+earlier attempts at this same slice - that is `memory.peak` also counting the
+Applications' own files as *reclaimable page cache*, which `MemoryHigh` exists to
+reclaim under pressure, not a reason to chase with the ceiling. 256M is a little
+over double the measured `anon`+`shmem`. Still **not** measured against a real
+mailbox in actual use (`docs/hestia-odoo-mail-owner-tasks.md` already has the item
+to measure it for real on hestia and feed the number back).
 
 ## Webmail
 

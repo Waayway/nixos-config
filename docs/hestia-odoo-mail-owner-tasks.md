@@ -99,10 +99,13 @@ slices append to this file.
       slice B2's job: it generates the exact list.
 - [ ] **Enter the mail settings in Odoo once** (outgoing server, alias domain,
       the two incoming servers): `docs/mail.md`, "How Odoo is wired".
-- [ ] **Measure Stalwart's memory** (`systemctl status stalwart`, `systemd-cgtop -m`)
-      and replace the estimate in `hosting.mail.memoryHigh` (448M, raised in slice E3b
-      once Bulwark Lite's bundle pushed an empty-mailstore VM close to the old 384M
-      ceiling), as for Odoo - still not measured against a real mailbox in actual use.
+- [ ] **Measure Stalwart's memory** (`systemctl status stalwart`, or better,
+      `anon`+`shmem` from `cat /sys/fs/cgroup/system.slice/stalwart.service/memory.stat`
+      - `MemoryCurrent`/`MemoryPeak` also count reclaimable file cache and read high
+      even when Stalwart itself is fine) and replace the estimate in
+      `hosting.mail.memoryHigh` (256M, set in slice E3b from a live anon+shmem
+      measurement of ~113 MiB with both Applications mounted) - still not measured
+      against a real mailbox in actual use.
 - [x] **Decide the webmail** (Q18, decided 2026-12-01/02): **Bulwark Lite**, served by
       Stalwart itself as an `Application` at `/webmail` - not Roundcube. Implemented in
       slice E3b; reachable at `https://mail.vanwaaijproductions.com/webmail` once the

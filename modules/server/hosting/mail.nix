@@ -108,13 +108,19 @@
 # with no network, same precedent as 0.15.5's one-time ASN download.
 #
 # Memory on hestia (3.8 GB shared with ~0.75 GB of base system, PostgreSQL and
-# Odoo's 2 G cgroup): `MemoryHigh` only, no `MemoryMax`, unchanged from
-# 0.15.5's reasoning (docs/mail.md) - the stores are in PostgreSQL, not in
-# Stalwart's own process, so there is little reason 1.x's floor should differ.
-# Raised from 384M to 448M in slice E3b: live, serving Bulwark Lite's cached
-# bundle alone (an empty mailstore, nobody signed in) already peaked within a
-# few hundred KB of the old 384M ceiling; re-measure again once this runs for
-# real, with a real mailbox in actual use.
+# Odoo's 2 G cgroup): `MemoryHigh` only, no `MemoryMax` - the stores are in
+# PostgreSQL, not in Stalwart's own process. Slice E3b measured the cgroup's
+# own memory.stat for the first time: `anon`+`shmem` (Stalwart's real,
+# non-reclaimable footprint) was ~113 MiB with both Applications mounted and
+# an empty mailstore, up from 0.15.5's own measured floor of ~38 MiB - the
+# Applications' own resources (Bulwark Lite's bundle, the spam filter) are
+# the likely growth, not a leak. `MemoryPeak` looked much higher (close to
+# whatever MemoryHigh was set to, moving targets be it 384M or 448M when
+# this slice tried raising it) because it also counts the Applications'
+# files as *reclaimable page cache* - which `MemoryHigh` is specifically
+# meant to reclaim under pressure, not a reason to raise the ceiling. 256M
+# is a little over double the measured anon+shmem; re-measure again once
+# this runs for real, with a real mailbox in actual use.
 #
 # Owner decision 2026-12-02: `accounts.<name>.description` is dropped
 # entirely (E1 kept it as a documented no-op; 1.x's Account has no field for
@@ -750,16 +756,20 @@ lib.optionalAttrs hostPlatform.isLinux {
 
     memoryHigh = lib.mkOption {
       type = lib.types.str;
-      default = "448M";
+      default = "256M";
       description = ''
         `MemoryHigh` of stalwart.service - the point at which the kernel
         starts reclaiming this cgroup hard instead of killing it. No
         `MemoryMax`: a throttled mail server is slow, a killed one loses
         sessions. See the module header for where the number comes from
-        (carried over unchanged from 0.15.5 at 384M; raised to 448M in
-        slice E3b - live, an empty-mailstore VM with Bulwark Lite mounted
-        peaked at ~384.5 MiB, over the old ceiling by itself, before any
-        real signed-in use of the webmail; re-measure again once this runs
+        (0.15.5's measured floor was ~38 MiB; live, slice E3b, with both
+        Applications mounted and an empty mailstore, Stalwart's own
+        anonymous memory - `anon`+`shmem` in the cgroup's memory.stat, the
+        property that actually matters - was ~113 MiB; `MemoryPeak` looked
+        far higher because it also counts the Applications' own files as
+        *reclaimable page cache*, which `MemoryHigh` is specifically meant
+        to reclaim under pressure rather than refuse, not a sign of
+        Stalwart itself growing; re-measure again once this runs
         for real).
       '';
     };
