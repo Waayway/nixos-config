@@ -110,23 +110,17 @@ in
         }
       );
 
-  # VM test of Stalwart and PostgreSQL (tests/hestia-mail-vm.nix); needs KVM.
+  # VM test of Stalwart and PostgreSQL (tests/hestia-mail-vm.nix), the full
+  # 13-subtest suite against the real 1.x module; needs KVM.
   checks.x86_64-linux.hestia-mail-vm =
     inputs.nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest
       (
         import ./tests/hestia-mail-vm.nix {
           pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+          upkgs = inputs.nixpkgs-unstable.legacyPackages.x86_64-linux;
           inherit lib tools;
         }
       );
-
-  # Slice E1's own VM test of the real Stalwart 1.x module (tests/hestia-mail-port-vm.nix);
-  # needs KVM. tests/hestia-mail-vm.nix (above) stays the 13-subtest file, ported in E2.
-  checks.x86_64-linux.hestia-mail-port-vm = import ./tests/hestia-mail-port-vm.nix {
-    pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
-    upkgs = inputs.nixpkgs-unstable.legacyPackages.x86_64-linux;
-    inherit lib tools;
-  };
 
   # VM test of the monitoring stack (tests/monitoring-vm.nix); needs KVM, so build it on
   # the Linux builder (AGENTS.md).

@@ -1,79 +1,33 @@
-# VM test of the mail module (modules/server/hosting/mail.nix): one node boots
-# PostgreSQL and Stalwart exactly as hestia configures them and proves the things
-# only a running Stalwart can prove. tests/hestia-mail.nix is the evaluation half
-# (it asserts how the pieces are wired together); this one asserts that Stalwart
-# agrees with the settings that module writes.
+# Full 13-subtest VM test of the mail module (modules/server/hosting/mail.nix),
+# now against Stalwart 1.x. Ported from this same file's own 0.15.5 version
+# (slice B3; reports/slice-b3.md says what each subtest proved and why; the
+# behaviour table in plans/stalwart-1x-port-design.md section 2 is the
+# checklist) plus the probe/diagnose helpers slice E1 proved against the real
+# 1.x module in tests/hestia-mail-port-vm.nix, which this file now replaces
+# outright - E1's own six checks are a strict subset of what is here, so
+# nothing stays duplicated.
 #
-# The twelve things reports/slice-b1.md asked for, in its priority order:
+# The 1.x module renders no `services.stalwart.settings` tree at all (there is
+# nothing to read back - every setting is a database object reached through
+# `stalwart-cli`), so this file can no longer pull ports, paths or names out of
+# `nodes.machine`'s evaluated config the way the 0.15.5 version did. Values
+# with no option behind them any more (listener ports, `dataDir`, the
+# secrets/runtime directories, the PostgreSQL role/database/pool limit) are
+# copied from mail.nix's own internal constants instead, the same technique
+# tests/hestia-mail-port-vm.nix already used - a change to one has to be
+# echoed in the other by hand.
 #
-#   1. the configuration parses - the service serves, and the only Stalwart events
-#      of error level in the journal are the first start's four ASN downloads (see
-#      below); no configuration parse, build or macro error is among them, which is
-#      what validates every setting the module took from the 0.15.5 source;
-#   2. the `memory` directory works end to end - IMAP login on 993 with a password
-#      that only exists as a systemd credential, and a message submitted on 587 is
-#      delivered to the mailbox and can be read back;
-#   3. PostgreSQL over the unix socket under the sandbox nixpkgs' module applies
-#      (ProtectSystem=strict) - Stalwart's tables exist in its own database and its
-#      connections are socket connections of its own role;
-#   4. the submission policy - 587 offers no password mechanism before STARTTLS and
-#      refuses AUTH PLAIN outright, offers PLAIN and LOGIN after it, refuses a wrong
-#      password, and an unauthenticated session on 25 may deliver to a real mailbox
-#      of the domain but not relay away from it;
-#   5. no domain-wide catch-all (owner decision Q19, slice C1): an address nothing
-#      claims is refused at RCPT with a 5xx, by the SMTP reply code and not just a
-#      failure, while an exact address and sub-addressing still land in the mailbox
-#      the module intends;
-#   6. must-match-sender - the submission account may use another local address as
-#      its envelope sender and an ordinary mailbox may not;
-#   7. DKIM - the generated record is the public half of the generated key, and a
-#      submitted message comes out signed by this domain and selector;
-#   8. the secrets - no password in the rendered configuration, the runtime copies
-#      are 0400 and have the trailing newline of the 1Password field removed (the
-#      mailbox whose password file ends in a newline logs in with the trimmed one),
-#      and the pre-start script refuses to start without a credential;
-#   9. restart survival - two restarts in a row, the DKIM key unchanged and the
-#      delivered mail still there, which is the regression test for the pre-start
-#      script that could not run twice;
-#  10. the certificate export - a hand-written ACME store in Traefik's shape is
-#      exported, the pair Stalwart actually serves on 993 is the one in it, a second
-#      export of the same store restarts nothing, and a renewed store does;
-#  12. the firewall, from a second machine with nothing on it: the three ports the
-#      module opens answer and the management interface and PostgreSQL do not, and
-#      a real SMTP session from off-host is accepted for the domain and refused for
-#      anyone else's.
+# Where this test's assertions differ from the 0.15.5 version's, it is because
+# a live 1.x run said something different, not because the assertion was
+# weakened to pass (plans/stalwart-1x-port-design.md and reports/slice-e1.md
+# are the record of what changed and why); each is called out at the point it
+# happens, with where it was measured.
 #
-#  11 (the relay) is the one that is not here. reports/slice-b3.md says why: it needs
-#  `hosting.mail.relay` set, which is not the configuration hosts/servers/hestia.nix
-#  runs, and Stalwart verifies an outbound certificate against compiled-in webpki
-#  roots only (crates/utils/src/lib.rs), so a VM cannot test the half that matters.
-#
-# The real module is imported. Stubbed, because their own modules need Tailscale,
-# opnix and 1Password: `hosting.traefik.public` (an option set, with the ACME store
-# at the path the real module defaults to) and opnix's `secrets`/`secretPaths`,
-# whose "1Password" values are files in the store. Traefik itself is not run - a
-# hand-written acme.json is cheaper and gives the renewal a second certificate.
-#
-# No assertion ends a pipeline in `grep -q`: the driver runs every command with
-# `set -euo pipefail`, so a matching `grep -q` kills its producer with EPIPE and the
-# pipeline reports that instead (which also makes `machine.fail("… | grep -q …")`
-# pass whether or not the pattern is there). Output goes to a file and the greps
-# read the file, or awk drains it.
-#
-# Every address, port and path below comes from the module's own settings, so a
-# changed port or selector still has to be consistent everywhere.
-#
-# Readiness is the listeners, never `wait_for_unit`: stalwart.service is
-# Type=simple, so systemd calls it active the moment the process is forked, and
-# on a first start the binary then spends another ~20 seconds creating its
-# tables and importing the spam filter's rules into PostgreSQL before it logs
-# anything at all. The first version of this test asserted on the journal in that
-# window and found it empty - which is how the five error-level events per start
-# that run 1 did find (the ASN/Geo downloads and pyzor, both now switched off in
-# the module) were nearly missed. The four ASN ones survive the very first start
-# of an empty data store, because Stalwart's spam-filter import overwrites the
-# configuration file for that one start; assertion 1 allows exactly those and
-# nothing else, and the restart assertion allows nothing new at all.
+# Not re-asserted here, for the same reason as the 0.15.5 version and B3's own
+# report: the relay. It needs `hosting.mail.relay` set, which is not the
+# configuration hosts/servers/hestia.nix runs, and Stalwart verifies an
+# outbound certificate against compiled-in webpki roots only - a VM relay can
+# only ever present a self-signed one.
 #
 # Needs KVM and about ten minutes:
 #   nix build --no-link -L .#checks.x86_64-linux.hestia-mail-vm
@@ -81,15 +35,16 @@
   pkgs,
   lib,
   tools,
+  upkgs,
 }:
 let
   domain = "vanwaaijproductions.com";
   hostName = "mail.${domain}";
 
-  # What 1Password's fields hold in this test. `bounce`'s file ends in a newline
-  # on purpose: systemd does not trim a credential and Stalwart compares the
-  # file's bytes with the password as typed, so the module's pre-start script
-  # trims it - and this is the only way to prove that it does.
+  # What 1Password's fields hold in this test. `bounce`'s file ends in a
+  # newline on purpose: systemd does not trim a credential and Stalwart
+  # compares the file's bytes with the password as typed, so the module's
+  # prepare script trims it - and this is the only way to prove that it does.
   passwords = {
     catchall = "catchall-pw-4f2a91";
     bounce = "bounce-pw-7c3e58";
@@ -109,11 +64,11 @@ let
   # path unit watch the file they watch in production.
   acmeStorage = "/var/lib/traefik/acme.json";
 
-  # A self-signed pair for the mail host, and an ACME store in the shape Traefik
-  # 3.7 writes (pkg/provider/acme/store.go, pkg/types/domains.go): the PEM pair
-  # base64-encoded beside `domain.main`/`domain.sans`. A second entry, for
-  # another host and with a *different* pair, is in it so that exporting the
-  # wrong one would be visible.
+  # A self-signed pair for the mail host, and an ACME store in the shape
+  # Traefik 3.7 writes: the PEM pair base64-encoded beside
+  # `domain.main`/`domain.sans`. A second entry, for another host and with a
+  # *different* pair, is in it so that exporting the wrong one would be
+  # visible.
   acmeStore =
     generation:
     pkgs.runCommand "mail-acme-${generation}"
@@ -148,17 +103,18 @@ let
                ] } }' > $out/acme.json
       '';
 
-  # Generation 1 is in place before the first start; generation 2 is copied over
-  # it later, which is what a renewal looks like to the path unit.
+  # Generation 1 is in place before the first start; generation 2 is copied
+  # over it later, which is what a renewal looks like to the path unit.
   acme1 = acmeStore "1";
   acme2 = acmeStore "2";
 
-  # One client for everything the test talks to Stalwart with. It prints a JSON
-  # object and exits 0 even when the server refuses something, so the driver
-  # asserts on the reply (the exit status alone would not say which code came
-  # back); only `find --expect` exits non-zero, so it can be waited on.
-  # The ports come from the module's settings, through the environment, so this
-  # script holds no port number of its own.
+  # One client for everything the test talks to Stalwart with, unchanged from
+  # the 0.15.5 version: it speaks IMAP/SMTP only, which 1.x did not change.
+  # It prints a JSON object and exits 0 even when the server refuses
+  # something, so the driver asserts on the reply; only `find --expect` exits
+  # non-zero, so it can be waited on. Its ports and the mail host come from
+  # the environment, set from mail.nix's own constants below, so this script
+  # holds no port number of its own.
   mailprobe = pkgs.writers.writePython3Bin "mailprobe" { flakeIgnore = [ "E501" ]; } ''
     import argparse
     import email
@@ -171,16 +127,13 @@ let
     import sys
     from base64 import b64encode
 
-    # The mail host. Loopback unless the caller is on another machine, which is
-    # how the firewall assertions reach it.
     HOST = os.environ.get("MAIL_HOST", "127.0.0.1")
     SMTP_PORT = int(os.environ["MAIL_SMTP_PORT"])
     SUBMISSION_PORT = int(os.environ["MAIL_SUBMISSION_PORT"])
     IMAPS_PORT = int(os.environ["MAIL_IMAPS_PORT"])
-    # Named, not taken from socket.getfqdn(): the VM's own host name has no dot
-    # in it, and upstream's `session.ehlo.reject-non-fqdn` is true on port 25
-    # (crates/common/src/config/smtp/session.rs), which would answer every EHLO
-    # there with "550 5.5.0 Invalid EHLO domain".
+    # Named, not taken from socket.getfqdn(): upstream's own
+    # `session.ehlo.reject-non-fqdn` is true on port 25, which would answer
+    # every EHLO from a dotless VM host name with "550 5.5.0 Invalid EHLO domain".
     EHLO_NAME = "probe.example.org"
 
 
@@ -209,11 +162,7 @@ let
 
 
     def inbox(login, password):
-        """Log in over implicit TLS and return every message in INBOX.
-
-        Every message is fetched and filtered here rather than with an IMAP
-        SEARCH, so the assertions do not depend on the full-text index.
-        """
+        """Log in over implicit TLS and return every message in INBOX."""
         conn = imaplib.IMAP4_SSL(HOST, IMAPS_PORT, ssl_context=unverified())
         status, _ = conn.login(login, password)
         select, data = conn.select("INBOX")
@@ -280,11 +229,7 @@ let
 
 
     def cmd_auth_mechanisms(args):
-        """What AUTH submission offers and accepts before and after STARTTLS.
-
-        One session: EHLO, read the mechanisms, try AUTH PLAIN with the real
-        password, then STARTTLS and read the mechanisms again.
-        """
+        """What AUTH submission offers and accepts before and after STARTTLS."""
         conn = smtplib.SMTP(HOST, SUBMISSION_PORT, local_hostname=EHLO_NAME, timeout=60)
         ehlo, _ = conn.ehlo()
         out = {
@@ -403,8 +348,6 @@ let
         try:
             out = args.handler(args)
         except Exception as err:
-            # Printed rather than raised: the driver asserts on the reply, and a
-            # traceback on stderr would be lost behind "command failed".
             out = {"exception": type(err).__name__, "detail": text(err)}
         print(json.dumps(out, sort_keys=True))
         if getattr(args, "expect", None) is not None and out.get("count", 0) < args.expect:
@@ -418,7 +361,7 @@ in
   name = "hestia-mail-vm";
 
   node.specialArgs = {
-    inherit tools;
+    inherit tools upkgs;
     hostPlatform = {
       isLinux = true;
       isDarwin = false;
@@ -457,8 +400,8 @@ in
     ];
 
     # Smaller than the Odoo test's node: Stalwart keeps nothing in its own
-    # process that PostgreSQL is not already keeping, and hestia's own MemoryHigh
-    # for it is 384M.
+    # process that PostgreSQL is not already keeping, and hestia's own
+    # MemoryHigh for it is 384M.
     virtualisation.cores = 2;
     virtualisation.memorySize = 2048;
     virtualisation.diskSize = 4096;
@@ -469,6 +412,11 @@ in
     hosting.mail = {
       enable = true;
       inherit domain hostName;
+      # Matches hosts/servers/hestia.nix as of 2026-12-02: no relay (see the
+      # header - a VM relay can only ever present a self-signed certificate),
+      # and outbound25Open so the module's own "Hetzner blocks 25" warning
+      # does not fire for a reason that no longer applies to hestia.
+      outbound25Open = true;
     };
 
     services.onepassword-secrets.secretPaths = lib.mapAttrs (_: file: "${file}") secretFiles;
@@ -483,18 +431,19 @@ in
       mailprobe
       pkgs.openssl
       pkgs.iproute2
+      # Reads DKIM back the way an operator would (docs/mail.md, E3): there is
+      # no file in the state directory for it any more.
+      upkgs.stalwart-cli
     ];
   };
 
   # A second machine with nothing on it, to see the mail host's firewall from
-  # the outside - which is the only place the difference between "bound on
-  # 127.0.0.1" and "bound everywhere but filtered" is visible. Not named
-  # `probe`: the driver puts every node name in the script's namespace, and
-  # `probe()` is this test's own helper.
+  # the outside - the only place the difference between "bound on 127.0.0.1"
+  # and "bound everywhere but filtered" is visible. Not named `probe`: the
+  # driver puts every node name in the script's namespace, and `probe()` is
+  # this test's own helper.
   nodes.outside = {
     virtualisation.memorySize = 512;
-    # Nothing of ours is behind it, and it must not get in the way of its own
-    # outgoing probes.
     networking.firewall.enable = false;
     environment.systemPackages = [
       mailprobe
@@ -506,32 +455,36 @@ in
     { nodes, ... }:
     let
       host = nodes.machine;
-      set = host.services.stalwart.settings;
-      unit = host.systemd.services.stalwart.serviceConfig;
-      bindOf = id: lib.head set.server.listener.${id}.bind;
-      portOf = id: lib.last (lib.splitString ":" (bindOf id));
-      addrOf = id: lib.concatStringsSep ":" (lib.init (lib.splitString ":" (bindOf id)));
-      # The store file nixpkgs' module renders and points --config at, and our
-      # pre-start script beside its own mkdir.
-      configFile = lib.last (lib.splitString "--config=" (lib.last unit.ExecStart));
-      prepareScript = lib.head (
-        lib.filter (lib.hasInfix "stalwart-prepare") (lib.toList unit.ExecStartPre)
-      );
-      dataDir = host.services.stalwart.dataDir;
-      selector = host.hosting.mail.dkim.selector;
-      dkimKey = "${dataDir}/dkim/${selector}.key";
-      dkimDns = "${dataDir}/dkim/${selector}.dns";
-      tlsCert = "${dataDir}/tls/cert.pem";
-      tlsKey = "${dataDir}/tls/key.pem";
+
+      # Mirrored from mail.nix's own `let` block (see this file's header):
+      # none of these has an option behind it any more, so there is nothing
+      # on `host.*` to read them back from.
+      smtpPort = 25;
+      submissionPort = 587;
+      imapsPort = 993;
+      httpPort = 8080;
+      dataDir = "/var/lib/stalwart";
+      configFile = "${dataDir}/config.json";
+      tlsDir = "${dataDir}/tls";
+      dkimDir = "${dataDir}/dkim";
       secretsDir = "/run/stalwart/secrets";
-      database = set.store.db.database;
-      role = set.store.db.user;
-      socketDir = set.store.db.host;
-      maxConnections = toString set.store.db.pool.max-connections;
+      runtimeDir = "/run/stalwart";
+      database = "stalwart";
+      role = "stalwart";
+      socketDir = "/run/postgresql";
+      maxConnections = "8";
+
+      # Still real options, unlike the constants above.
+      selector = host.hosting.mail.dkim.selector;
+      dkimKey = "${dkimDir}/${selector}.key";
+
+      unit = host.systemd.services.stalwart.serviceConfig;
+      prepareScript = unit.ExecStartPre;
+
       probe = lib.concatStringsSep " " [
-        "MAIL_SMTP_PORT=${portOf "smtp"}"
-        "MAIL_SUBMISSION_PORT=${portOf "submission"}"
-        "MAIL_IMAPS_PORT=${portOf "imaps"}"
+        "MAIL_SMTP_PORT=${toString smtpPort}"
+        "MAIL_SUBMISSION_PORT=${toString submissionPort}"
+        "MAIL_IMAPS_PORT=${toString imapsPort}"
         "mailprobe"
       ];
     in
@@ -551,17 +504,23 @@ in
           "catchall": "${passwords.catchall}",
           "bounce": "${passwords.bounce}",
           "odoo": "${passwords.odoo}",
+          "admin": "${passwords.admin}",
       }
-      PUBLIC_PORTS = [${
-        lib.concatStringsSep ", " (
-          map portOf [
-            "smtp"
-            "submission"
-            "imaps"
-          ]
-        )
-      }]
-      HTTP_PORT = ${portOf "http"}
+      PUBLIC_PORTS = [${toString smtpPort}, ${toString submissionPort}, ${toString imapsPort}]
+      HTTP_PORT = ${toString httpPort}
+      # The default listener set `insert_safe_defaults` inserts on any start
+      # with zero NetworkListener objects (plans/stalwart-1x-port-design.md
+      # section 1) - must never be reachable from outside, and must not even
+      # be bound locally any more once the module's own restart-after-apply
+      # step has run.
+      DEFAULT_ONLY_PORTS = [465, 995, 4190, 443]
+      # The recovery administrator, authenticated the same way mail.nix's own
+      # apply script authenticates (the module header, point 1) - used here
+      # only to read DKIM back the way an operator would.
+      CLI = "STALWART_URL=http://127.0.0.1:%d STALWART_USER=admin STALWART_PASSWORD='%s' stalwart-cli --no-color" % (
+          HTTP_PORT,
+          PW["admin"],
+      )
 
 
       def diagnose(why: str) -> None:
@@ -572,9 +531,9 @@ in
           print(machine.execute("systemctl status stalwart-tls --no-pager -l")[1])
           print(machine.execute("ss -ltnp")[1])
           print(machine.execute(
-              "ls -la ${dataDir} ${dataDir}/tls ${dataDir}/dkim ${secretsDir} 2>&1 || true"
+              "ls -la ${dataDir} ${dataDir}/tls ${dataDir}/dkim ${secretsDir} ${runtimeDir} 2>&1 || true"
           )[1])
-          print(machine.execute("journalctl -u stalwart --no-pager | tail -120")[1])
+          print(machine.execute("journalctl -u stalwart --no-pager | tail -150")[1])
 
 
       def probe_on(node, arguments: str, mail_host: str = "127.0.0.1") -> dict:
@@ -589,11 +548,18 @@ in
           return probe_on(machine, arguments)
 
 
+      def cli_json(arguments: str):
+          """Run stalwart-cli as the recovery administrator and parse its --json output."""
+          out = machine.succeed(f"{CLI} " + arguments)
+          print(out)
+          return json.loads(out)
+
+
       def port_up(port: int) -> str:
           """A command that is true exactly when something listens on `port`.
 
-          awk drains ss's output, so there is no early exit for pipefail to trip
-          over, and `$4` is ss's local address:port column.
+          awk drains ss's output, so there is no early exit for pipefail to
+          trip over, and `$4` is ss's local address:port column.
           """
           return (
               f"ss -Hltn | awk -v want={port}"
@@ -622,15 +588,12 @@ in
 
 
       def wait_until_ready(timeout: int = 240) -> None:
-          """Wait until Stalwart is actually serving.
-
-          `wait_for_unit` proves nothing here: the unit is Type=simple, so
-          systemd calls it active the moment the process is forked, and on a
-          first start the binary then spends another ~20 seconds creating its
-          tables and importing the spam filter's rules into PostgreSQL before it
-          logs its first line. The listeners are the readiness signal, and
-          waiting for them is also what makes `stalwart_errors()` below a real
-          assertion rather than a look at an empty journal.
+          """Wait until Stalwart is actually serving - never `wait_for_unit` for
+          this: Type=notify only reports active once the *last* of up to three
+          process starts (the bootstrap-mode race, then the deliberate
+          NetworkListener-cleanup restart - both expected on a fresh install,
+          module header) has applied its plan, but the listeners are the
+          stronger, protocol-level readiness signal this test actually needs.
           """
           try:
               for port in PUBLIC_PORTS + [HTTP_PORT]:
@@ -641,13 +604,10 @@ in
 
 
       def stalwart_errors() -> list:
-          """Every event Stalwart logged at error level.
-
-          Level::Error is journald's err priority (0.15.5,
-          crates/common/src/telemetry/tracers/journald.rs), and the
-          configuration parse, build and macro errors are all of that level
-          (crates/trc/src/event/level.rs), so an empty list is assertion 1.
-          """
+          """Every event Stalwart logged at error level, from the journal
+          tracer (crates/common/src/telemetry/tracers/journald.rs maps
+          Stalwart's own levels onto journald priorities - unchanged from
+          0.15.5, re-read from the 1.2.0 source)."""
           return [
               line
               for line in machine.succeed(
@@ -658,11 +618,7 @@ in
 
 
       def psql(query: str) -> str:
-          """Run a query as PostgreSQL's superuser over the same unix socket.
-
-          The statement travels base64-encoded, so none of its quotes has to
-          survive this script, the driver's shell, `su` and psql in turn.
-          """
+          """Run a query as PostgreSQL's superuser over the same unix socket."""
           encoded = base64.b64encode(query.encode()).decode()
           machine.succeed(
               f"echo {encoded} | base64 -d > /tmp/query.sql && chmod 0644 /tmp/query.sql"
@@ -682,82 +638,87 @@ in
       machine.start()
       machine.wait_for_unit("postgresql.target")
       try:
-          machine.wait_for_unit("stalwart.service")
+          machine.wait_for_unit("stalwart.service", timeout=180)
       except Exception:
-          diagnose("stalwart never became active")
+          diagnose("stalwart never reached active, surviving the bootstrap-mode race")
           raise
 
-      with subtest("the configuration parses and Stalwart logs no error"):
+      with subtest(
+          "the configuration parses; only the documented listeners bind; the journal carries real detail"
+      ):
           wait_until_ready()
-          diagnose("after the first start")
           assert machine.succeed("systemctl is-active stalwart").strip() == "active"
-          # The first start with an empty data store is the one exception, and
-          # it is upstream's: Stalwart imports the spam filter resource into the
-          # live configuration with `insert`, not `or_insert`
-          # (crates/common/src/manager/boot.rs), so for that one start the
-          # resource's `asn.type = "resource"` overwrites the module's
-          # `asn.type = "disable"` and Stalwart tries to fetch four CSV files
-          # that this VM has no network for. From the second start on the
-          # configuration file wins - which is what the restart subtest below
-          # asserts, with an empty list. So: nothing but the ASN fetch may
-          # complain here, and no configuration error may be among it.
-          first_start = stalwart_errors()
-          print(f"error-level events at the first start: {first_start}")
-          assert all(line.strip() == "Resource error" for line in first_start), first_start
-          machine.succeed(SAVE_JOURNAL)
-          for fatal in (
-              "Configuration parse error",
-              "Configuration build error",
-              "Configuration macro error",
-          ):
-              machine.fail(f"grep -F '{fatal}' {JOURNAL}")
-          # Expected, and documented in docs/mail.md: one per key this module
-          # sets that Stalwart would rather keep in its database.
-          local_keys = machine.succeed(
-              f"grep -c 'Database key defined in local configuration' {JOURNAL} || true"
-          ).strip()
-          print(f"keys declared in the configuration file rather than the database: {local_keys}")
 
-      with subtest("the certificate Traefik obtained is the one Stalwart serves"):
-          try:
-              machine.wait_until_succeeds("test -s ${tlsCert} && test -s ${tlsKey}", timeout=60)
-          except Exception:
-              diagnose("the certificate was never exported")
-              raise
-          assert machine.succeed("systemctl show -p Result --value stalwart-tls").strip() == "success"
-          # The pair in the store, not the other host's pair that is beside it.
-          machine.succeed("cmp ${tlsCert} ${acme1}/cert.pem")
-          machine.succeed("cmp ${tlsKey} ${acme1}/key.pem")
-          machine.fail("cmp -s ${tlsCert} ${acme1}/other.${domain}.cert.pem")
-          modes = machine.succeed("stat -c '%n %U %G %a' ${tlsCert} ${tlsKey}")
-          print(modes)
-          assert modes.splitlines()[0].endswith("${host.services.stalwart.user} ${host.services.stalwart.group} 444")
-          assert modes.splitlines()[1].endswith("${host.services.stalwart.user} ${host.services.stalwart.group} 400")
-          # And it is the pair the implicit-TLS listener hands out, which is the
-          # whole point of the export.
-          served = probe("server-cert --port ${portOf "imaps"}")
-          assert served.get("sha256") == der_sha256("${acme1}/cert.pem"), served
-
-      with subtest("the memory directory: IMAP login and delivery"):
-          # Every listener is where the module binds it, and the management
-          # interface is only reachable from the machine itself.
           bound = listeners()
           for port in PUBLIC_PORTS:
               assert port in bound, bound
               assert any(
                   address in ("*", "0.0.0.0", "::") for address in bound[port]
               ), f"{port} is not bound on a public address: {bound}"
-          assert bound.get(HTTP_PORT) == ["${addrOf "http"}"], bound
-          for address in bound[HTTP_PORT]:
-              assert address in ("127.0.0.1", "::1"), bound
-          # And the database the mail is in is not reachable from anywhere else.
-          for address in bound.get(5432, []):
-              assert address in ("127.0.0.1", "::1"), bound
+          assert bound.get(HTTP_PORT) == ["127.0.0.1"], bound
+          for port in DEFAULT_ONLY_PORTS:
+              assert port not in bound, f"a default-only listener ({port}) is still bound: {bound}"
 
-          # The password only exists as a systemd credential and a tmpfs copy.
+          # The only error-level events on a from-scratch install are the
+          # bundled web admin UI's fetch (this VM has no internet) and the
+          # module's own two deliberate self-restarts (module header) - never
+          # a configuration error. Unlike 0.15.5, there is no
+          # "database key defined in local configuration" concept to count:
+          # every setting is a database object now, nothing is "local".
+          KNOWN_MARKERS = [
+              "Resource error",
+              "Failed to start Stalwart 1.x mail server",
+          ]
+          first_start = stalwart_errors()
+          print(f"error-level events at the first start: {first_start}")
+          bad = [line for line in first_start if not any(marker in line for marker in KNOWN_MARKERS)]
+          assert not bad, f"unexpected error-level journal entries: {bad}"
+          machine.succeed(SAVE_JOURNAL)
+
+          # journald drops every keyed field of a Stalwart event (field names
+          # must be A-Z/0-9/_, Stalwart's own are camelCase - unchanged from
+          # 0.15.5, re-read from the 1.2.0 source), so `-p err -o cat` above
+          # shows bare descriptions only. The console tracer mail.nix's main
+          # plan reconciles into existence writes the whole line, keys
+          # included, to stderr, which systemd also puts in the journal -
+          # this is the proof that the Tracer object actually exists (the
+          # server's own default is a single tracer to a *file*, never the
+          # journal at all - a new requirement 1.x adds that 0.15.5 never had).
+          full_journal = machine.succeed(f"cat {JOURNAL}")
+          detailed = [
+              line
+              for line in full_journal.splitlines()
+              if ("ERROR" in line or "WARN" in line) and " = " in line
+          ]
+          assert detailed, "no warning/error event carries a keyed detail - the console tracer may be missing"
+          print(f"a detailed event (proves the console tracer is in effect): {detailed[0]}")
+
+      with subtest("the certificate Traefik obtained is the one Stalwart serves"):
+          try:
+              machine.wait_until_succeeds(
+                  "test -s ${tlsDir}/cert.pem && test -s ${tlsDir}/key.pem", timeout=60
+              )
+          except Exception:
+              diagnose("the certificate was never exported")
+              raise
+          assert machine.succeed("systemctl show -p Result --value stalwart-tls").strip() == "success"
+          # The pair in the store, not the other host's pair that is beside it.
+          machine.succeed("cmp ${tlsDir}/cert.pem ${acme1}/cert.pem")
+          machine.succeed("cmp ${tlsDir}/key.pem ${acme1}/key.pem")
+          machine.fail("cmp -s ${tlsDir}/cert.pem ${acme1}/other.${domain}.cert.pem")
+          modes = machine.succeed("stat -c '%n %U %G %a' ${tlsDir}/cert.pem ${tlsDir}/key.pem")
+          print(modes)
+          assert modes.splitlines()[0].endswith("stalwart stalwart 444")
+          assert modes.splitlines()[1].endswith("stalwart stalwart 400")
+          served = probe("server-cert --port ${toString imapsPort}")
+          assert served.get("sha256") == der_sha256("${acme1}/cert.pem"), served
+
+      with subtest("the memory directory: IMAP login and delivery; the Odoo-facing mailboxes exist"):
           session = probe(f"login --login catchall --password '{PW['catchall']}'")
           assert session.get("login") == "OK", session
           assert session.get("select") == "OK", session
+          wrong = probe("login --login catchall --password wrong-password")
+          assert wrong.get("login") != "OK", wrong
 
           token = "probe-delivery-first"
           sent = probe(
@@ -783,14 +744,14 @@ in
           assert "body of " + token in delivered.get("raw", ""), delivered
 
       with subtest("PostgreSQL over the unix socket, under the unit's sandbox"):
+          bound = listeners()
+          for address in bound.get(5432, []):
+              assert address in ("127.0.0.1", "::1"), bound
           tables = psql(
               "select tablename from pg_tables where schemaname = 'public' order by 1"
           )
           print(tables)
           assert [t for t in tables.splitlines() if t.strip()] != [], tables
-          # Stalwart's own connections, authenticated by peer over the socket:
-          # client_addr is null exactly for a unix-socket backend, so this is
-          # what shows that ProtectSystem=strict does not block the socket.
           connections = psql(
               "select count(*) from pg_stat_activity"
               " where datname = '${database}' and usename = '${role}'"
@@ -798,34 +759,49 @@ in
           ).strip()
           print(f"socket connections of ${role} to ${database}: {connections}")
           assert 0 < int(connections) <= ${maxConnections}, connections
-          # And the directory the store setting names really is the socket's.
           machine.succeed("test -S ${socketDir}/.s.PGSQL.5432")
 
-      with subtest("the secrets: not in the store, trimmed, and fail-closed"):
+      with subtest(
+          "the secrets: never written to the store, never on a command line, trimmed, and fail-closed"
+      ):
           for password in PW.values():
               machine.fail(f"grep -F '{password}' ${configFile}")
-          machine.fail("grep -F '${passwords.admin}' ${configFile}")
-          machine.succeed("grep -F '%{file:${secretsDir}/mailAccountOdoo}%' ${configFile}")
           print(machine.succeed("stat -c '%n %U %G %a %s' ${secretsDir}/*"))
           for secret, password in (
               ("mailAccountCatchall", PW["catchall"]),
               ("mailAccountBounce", PW["bounce"]),
               ("mailAccountOdoo", PW["odoo"]),
+              ("mailAdminPassword", PW["admin"]),
           ):
               assert machine.succeed(f"stat -c %a ${secretsDir}/{secret}").strip() == "400"
               machine.succeed(
                   f"printf '%s' '{password}' > /tmp/want-{secret}"
                   f" && cmp /tmp/want-{secret} ${secretsDir}/{secret}"
               )
-          # bounce's "1Password field" ends in a newline; the copy Stalwart reads
-          # is exactly one byte shorter, and the mailbox logs in with the
-          # trimmed password - which is what the extra copy exists for.
+          # bounce's "1Password field" ends in a newline; the copy the prepare
+          # script makes is exactly one byte shorter, and that mailbox logs in
+          # with the trimmed password - the regression test for the trim.
           machine.succeed(
               "test $(stat -c %s ${secretFiles.mailAccountBounce})"
               " -eq $(( $(stat -c %s ${secretsDir}/mailAccountBounce) + 1 ))"
           )
           trimmed = probe(f"login --login bounce --password '{PW['bounce']}'")
           assert trimmed.get("login") == "OK", trimmed
+
+          # The one secret with no File/EnvironmentVariable indirection at all
+          # (module header, point 2 - PasswordCredential.secret is a plain
+          # string): the rendered plan under /run genuinely holds it for a
+          # while. Mitigated, not eliminated: tmpfs, 0400, never passed as a
+          # command-line argument to anything (ExecStartPre/Post only ever
+          # read it from this file or from STALWART_PASSWORD in the
+          # environment) and never logged.
+          assert machine.succeed("stat -c %a ${runtimeDir}/plan-main.ndjson").strip() == "400"
+          machine.succeed("ps -eo args > /tmp/ps.txt")
+          machine.succeed(SAVE_JOURNAL)
+          for password in PW.values():
+              machine.fail(f"grep -F '{password}' /tmp/ps.txt")
+              machine.fail(f"grep -F '{password}' {JOURNAL}")
+
           # No credential, no start: the pre-start script refuses before it
           # writes anything, so the running service is untouched.
           machine.succeed("mkdir -p /tmp/empty-creds")
@@ -845,31 +821,24 @@ in
               wait_until_ready()
               assert machine.succeed("systemctl is-active stalwart").strip() == "active", attempt
           assert machine.succeed("sha256sum ${dkimKey}").split()[0] == key_before
-          # The principal keeps the id it was given in the data store, so its
-          # mailbox is still its own after a restart.
           survived = probe(
               f"find --login catchall --password '{PW['catchall']}' --subject probe-delivery-first"
           )
           assert survived.get("count") == 1, survived
-          # Two more starts and not one new event of error level. The journal
-          # covers the whole boot, so this is a comparison with the first
-          # start's list rather than an empty one - and it is the proof that
-          # `asn.type = "disable"` in the configuration file wins once the spam
-          # filter resource is in the data store: no download at a restart, and
-          # none on the daily refresh either, because the refresh task is only
-          # spawned when the type is still "resource".
+          # A manual restart is not a fresh install: config.json already
+          # exists (the bootstrap apply is a harmless no-op) and the main
+          # plan already matches the registry (no NetworkListener cleanup to
+          # trigger a self-restart), so nothing new may appear at error level.
           added = [line for line in stalwart_errors() if line not in first_start]
           assert stalwart_errors() == first_start, added
 
       with subtest("the submission policy on 587 and the open relay on 25"):
           # Upstream's `session.auth.mechanisms` has two branches: PLAIN and
           # LOGIN only under `local_port != 25 && is_tls`, and the two OAuth
-          # mechanisms under `local_port != 25` alone. So 587 does advertise
-          # AUTH before STARTTLS - with the OAuth mechanisms, which this host
-          # has no issuer for - and a password mechanism is refused outright.
-          # Run 3 of this test is where that came from: the first version
-          # asserted that AUTH is not advertised at all, and Stalwart said
-          # "554 5.7.8 Authentication mechanism not supported" instead.
+          # mechanisms under `local_port != 25` alone (unchanged from
+          # 0.15.5's source, design doc section 2). So 587 does advertise
+          # AUTH before STARTTLS - with mechanisms this host has no issuer
+          # for - and refuses a password mechanism outright.
           mechanisms = probe(f"auth-mechanisms --login odoo --password '{PW['odoo']}'")
           assert "starttls" in mechanisms.get("features", []), mechanisms
           before = mechanisms.get("mechanisms_before_tls", "").lower()
@@ -882,8 +851,7 @@ in
           assert wrong.get("accepted") is False, wrong
           assert wrong.get("code") == 535, wrong
           # Unauthenticated on 25: a real mailbox of the domain is taken,
-          # another domain's is not (no open relay). An address nothing
-          # claims is its own subtest below (Q19: no domain-wide catch-all).
+          # another domain's is not (no open relay).
           local = probe(f"rcpt --sender outsider@example.org --rcpt bounce@{DOMAIN}")
           assert local.get("mail_code") == 250, local
           assert local.get("rcpt_code") == 250, local
@@ -892,19 +860,18 @@ in
           assert 500 <= relay.get("rcpt_code", 0) < 600, relay
 
       with subtest(
-          "an address nobody claims is refused at RCPT with a 5xx; exact addresses and sub-addressing still deliver"
+          "no domain-wide catch-all; the exact address and sub-addressing still deliver"
       ):
-          # Q19 (slice C1): Odoo's default addressing has no domain-wide
-          # catch-all, so spam to an invented local part must be refused, not
-          # silently accepted and dropped. Checked on both channels an
-          # unclaimed address could arrive on: unauthenticated on 25 (how real
-          # spam arrives) and authenticated submission on 587 (the same
-          # directory lookup - crates/smtp/src/inbound/rcpt.rs runs it before
-          # any relay/authentication check - so the channel must not matter).
+          # Domain.catchAllAddress is simply absent (tools/mailPlan.nix),
+          # same owner decision as 0.15.5 (Q19). The enhanced status code 1.x
+          # gives for an unclaimed recipient differs from 0.15.5's: measured
+          # live (reports/slice-e1.md, run 3) as 550 5.1.1 "Mailbox does not
+          # exist", not 550 5.1.2 - the log is the authority, so this
+          # assertion follows it rather than the 0.15.5-era value.
           unclaimed_25 = probe(f"rcpt --sender outsider@example.org --rcpt nobody-at-all@{DOMAIN}")
           assert unclaimed_25.get("mail_code") == 250, unclaimed_25
           assert unclaimed_25.get("rcpt_code") == 550, unclaimed_25
-          assert "5.1.2" in unclaimed_25.get("rcpt_reply", ""), unclaimed_25
+          assert "5.1.1" in unclaimed_25.get("rcpt_reply", ""), unclaimed_25
 
           unclaimed_submit = probe(
               f"submit --login odoo --password '{PW['odoo']}'"
@@ -915,7 +882,7 @@ in
           assert f"nobody-at-all@{DOMAIN}" in refused, unclaimed_submit
           refused_code, refused_reply = refused[f"nobody-at-all@{DOMAIN}"]
           assert refused_code == 550, unclaimed_submit
-          assert "5.1.2" in refused_reply, unclaimed_submit
+          assert "5.1.1" in refused_reply, unclaimed_submit
 
           routes = {
               "probe-subaddressed": f"catchall+invoices@{DOMAIN}",
@@ -936,7 +903,6 @@ in
                   f" --subject {token} --expect 1",
                   timeout=120,
               )
-          # Sub-addressing lands in the plain mailbox and nowhere else.
           wrong_box = probe(
               f"find --login catchall --password '{PW['catchall']}' --subject probe-exact-bounce"
           )
@@ -954,15 +920,29 @@ in
           assert "5.5.4" in refused.get("reply", ""), refused
 
       with subtest("DKIM: the published record is the key, and the mail is signed"):
-          machine.succeed(
+          want = machine.succeed(
               "openssl pkey -in ${dkimKey} -pubout -outform PEM"
-              " | grep -v -- ----- | tr -d '\\n' > /tmp/dkim-public.b64"
-          )
-          machine.succeed(
-              "sed 's/^v=DKIM1; k=rsa; p=//' ${dkimDns} | tr -d '\\n' > /tmp/dkim-record.b64"
-          )
-          machine.succeed("cmp /tmp/dkim-public.b64 /tmp/dkim-record.b64")
-          print(machine.succeed("cat ${dkimDns}"))
+              " | grep -v -- ----- | tr -d '\\n'"
+          ).strip()
+          # No file to read any more (DKIM is a database object, not a
+          # `mail.dns` file - design doc section 1): `stalwart-cli query` for
+          # the id, then `get` for the `publicKey` field, same two commands
+          # mail.nix's own prepare script tells the operator to run
+          # (docs/mail.md, E3).
+          try:
+              records = cli_json("query DkimSignature --json")
+          except Exception:
+              diagnose("stalwart-cli could not query DkimSignature")
+              raise
+          items = records if isinstance(records, list) else records.get("items", records.get("data", []))
+          assert len(items) == 1, records
+          dkim_id = items[0].get("id") or items[0].get("Id")
+          assert dkim_id, items[0]
+          got = cli_json(f"get DkimSignature {dkim_id} --json")
+          public_key = got.get("publicKey") or got.get("PublicKey")
+          assert public_key, got
+          assert public_key.replace("\n", "") == want, (public_key, want)
+
           # The signature name the module declares is the one Stalwart's own
           # default signing expression builds for a local sender domain, so a
           # submitted message comes out signed without any further setting.
@@ -979,41 +959,28 @@ in
           started = stalwart_started()
           machine.succeed("systemctl start stalwart-tls")
           assert machine.succeed("systemctl show -p Result --value stalwart-tls").strip() == "success"
-          # The regression test for the missing `cmp`: an unchanged store must
-          # not restart the mail server.
           assert stalwart_started() == started, "an unchanged ACME store restarted Stalwart"
           machine.succeed("cp ${acme2}/acme.json ${acmeStorage}")
           try:
-              machine.wait_until_succeeds("cmp ${tlsCert} ${acme2}/cert.pem", timeout=60)
+              machine.wait_until_succeeds("cmp ${tlsDir}/cert.pem ${acme2}/cert.pem", timeout=60)
           except Exception:
               diagnose("the renewed certificate was not exported")
               raise
           machine.wait_for_unit("stalwart.service")
           wait_until_ready()
           assert stalwart_started() != started, "the renewal did not restart Stalwart"
-          renewed = probe("server-cert --port ${portOf "imaps"}")
+          renewed = probe("server-cert --port ${toString imapsPort}")
           assert renewed.get("sha256") == der_sha256("${acme2}/cert.pem"), renewed
-          # Four starts of Stalwart and a full round of mail later, and still
-          # nothing new at error level.
           added = [line for line in stalwart_errors() if line not in first_start]
           assert stalwart_errors() == first_start, added
 
       with subtest("the firewall, seen from another machine"):
           outside.start()
           outside.wait_for_unit("multi-user.target")
-          # Exactly the three ports the module opens answer from off-host, and
-          # the two that must not be reachable are not: the management
-          # interface, which is bound on loopback, and PostgreSQL, which holds
-          # the mail. `nc -z` with a timeout, because a blocked port is dropped
-          # rather than refused, so the failure is a timeout.
           for port in PUBLIC_PORTS:
               outside.succeed(f"nc -z -w 5 machine {port}")
-          for port in [HTTP_PORT, 5432]:
+          for port in [HTTP_PORT, 5432] + DEFAULT_ONLY_PORTS:
               outside.fail(f"nc -z -w 5 machine {port}")
-          # And a real SMTP session from another machine, not just an open
-          # port: a real mailbox is accepted, an address nothing claims and a
-          # foreign recipient are both refused - which is how mail from the
-          # internet will arrive once the MX record exists.
           remote = probe_on(
               outside,
               f"rcpt --sender outsider@example.org --rcpt bounce@{DOMAIN}",
@@ -1027,6 +994,7 @@ in
               mail_host="machine",
           )
           assert remote_unclaimed.get("rcpt_code") == 550, remote_unclaimed
+          assert "5.1.1" in remote_unclaimed.get("rcpt_reply", ""), remote_unclaimed
           remote_relay = probe_on(
               outside,
               "rcpt --sender outsider@example.org --rcpt someone@example.net",
@@ -1035,8 +1003,8 @@ in
           assert 500 <= remote_relay.get("rcpt_code", 0) < 600, remote_relay
 
       with subtest("what a message from the internet does on 25"):
-          # Informational, and deliberately last: an unauthenticated message has
-          # no SPF, DKIM or DMARC to show in a VM with no DNS, so the spam
+          # Informational, and deliberately last: an unauthenticated message
+          # has no SPF, DKIM or DMARC to show in a VM with no DNS, so the spam
           # filter's verdict here says nothing about the real host. What the
           # module owns - that the recipient is accepted - is asserted above.
           inbound = probe(
@@ -1050,9 +1018,15 @@ in
                   " --subject probe-from-the-internet --expect 1",
                   timeout=120,
               )
-          print(machine.succeed("systemctl show stalwart -p MemoryPeak -p MemoryCurrent -p MemoryHigh"))
-          # Printed, not asserted: a DNSBL or SPF lookup for an unauthenticated
-          # message has nowhere to go in this VM.
+          mem = machine.succeed(
+              "systemctl show stalwart -p MemoryPeak -p MemoryCurrent -p MemoryHigh"
+          )
+          print(mem)
+          try:
+              stats = dict(line.split("=", 1) for line in mem.strip().splitlines())
+              assert int(stats["MemoryPeak"]) < int(stats["MemoryHigh"]), stats
+          except (ValueError, KeyError) as err:
+              print(f"MemoryPeak/MemoryHigh not comparable in this VM, printed only: {err}")
           print(f"error-level events after the unauthenticated message: {stalwart_errors()}")
           machine.succeed(SAVE_JOURNAL)
           print(machine.succeed(f"tail -40 {JOURNAL}"))
