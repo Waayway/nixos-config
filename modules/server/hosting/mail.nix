@@ -82,19 +82,30 @@
 # itself as an `Application` at urlPrefix "/webmail" - no Node process, no container, no
 # CORS (same origin as JMAP). The zip is `fetchurl`'d into the Nix store at eval/build
 # time (pinned release + sha256, cfg.bulwark below) and mounted from a `file://` path -
-# nothing downloaded at runtime. `tools/mailPlan.nix`'s `webmailApp` turns this into the
-# `Application` + `Action/UpdateApps` ops (the two-step shape LITE-README.md's own
-# install recipe documents: creating the Application alone mounts nothing).
+# nothing downloaded at runtime. `tools/mailPlan.nix`'s `mkWebmailPlan` turns this into
+# the `Application` + `Action/UpdateApps` ops (the two-step shape LITE-README.md's own
+# install recipe documents: creating the Application alone mounts nothing) - applied by
+# its own `stalwart-cli apply` call below, deliberately never folded into the main plan.
+# Found live (E3b run 1): `Action/UpdateApps` re-fetches *every* registered Application,
+# not just this one - including Stalwart's own built-in web admin UI default, still
+# fetched from GitHub (see "Not done in this slice" below) - and in a VM with no
+# internet that unrelated fetch blocked Stalwart's own JMAP handler long enough that
+# this call's own request to it timed out, reporting the whole op as failed despite
+# this `Application` itself (a `file://` path, nothing to fetch) having applied
+# cleanly. Mixed into the main, no-`--continue-on-error` plan, that would have
+# crash-looped mail delivery over a resource that has nothing to do with it - so this
+# call's own failure is only logged, never fails the unit.
 #
 # Not done in this slice: the same `file://` pinning for Stalwart's own bundled web
 # admin UI (`upkgs.stalwart_1.webui` builds a `webui.zip` in the right shape), which
-# would stop every start from trying to fetch it from GitHub. Still open because the
-# *existing* Application object `insert_safe_defaults` inserts for it has an unknown
-# matchOn key (not checked live - would need its own VM run just to read back with
-# `stalwart-cli query Application`, which this slice's 3-run budget does not have room
-# for alongside Bulwark itself). hestia has internet, so this never shows up there as a
-# failure; the VM test still whitelists the fetch failure it causes with no network,
-# same precedent as 0.15.5's one-time ASN download.
+# would stop every start from trying to fetch it from GitHub (see above - now a closer
+# source of a real delay in a no-internet VM, not just a cosmetic journal line). Still
+# open because the *existing* Application object `insert_safe_defaults` inserts for it
+# has an unknown matchOn key (not checked live - would need its own VM run just to read
+# back with `stalwart-cli query Application`, which this slice's 3-run budget does not
+# have room for alongside Bulwark itself). hestia has internet, so the fetch itself
+# should succeed quickly there; the VM test still whitelists the failure/delay it causes
+# with no network, same precedent as 0.15.5's one-time ASN download.
 #
 # Memory on hestia (3.8 GB shared with ~0.75 GB of base system, PostgreSQL and
 # Odoo's 2 G cgroup): `MemoryHigh` only, no `MemoryMax`, unchanged from
@@ -267,10 +278,18 @@ let
               inherit (cfg.relay) host port username;
               authSecretFile = "${secretsDir}/${relaySecret}";
             };
-        inherit webmailApp;
       }
     )
     + "\n"
+  );
+
+  # Applied by its own, separate `stalwart-cli apply` call (see
+  # tools/mailPlan.nix's own comment on `mkWebmailPlan` for why it must not share
+  # the main plan's file or its pass/fail signal). No secret of any kind, so -
+  # unlike the main and bootstrap plans - this one needs no runtime templating: a
+  # plain Nix-store file is fine.
+  webmailPlanFile = pkgs.writeText "stalwart-webmail-plan.ndjson" (
+    lib.concatMapStringsSep "\n" builtins.toJSON (plan.mkWebmailPlan { inherit webmailApp; }) + "\n"
   );
 
   # A unit's PATH is whatever systemd's default is, so every script below sets
@@ -437,6 +456,23 @@ let
       echo "mail: NetworkListener's defaults were just replaced; failing this start on purpose so Restart=on-failure gives the real listeners a fresh process" >&2
       exit 1
     fi
+
+    ${lib.optionalString (cfg.webmail != null) ''
+      # Its own call, never folded into the main plan above (tools/mailPlan.nix's
+      # own comment on mkWebmailPlan says why: Action/UpdateApps also re-fetches
+      # Stalwart's own built-in web admin UI default, still from GitHub - found
+      # live, E3b run 1, to block long enough on a host with no working network
+      # path to github.com that it failed this call outright and, folded into the
+      # main plan, would have crash-looped mail delivery over it). A failure here
+      # is only logged, never fatal: Bulwark not (re)mounting this one start is
+      # far better than the mailbox-critical half going down with it.
+      webmail_out=${runtimeDir}/apply-webmail.json
+      rm -f "$webmail_out"
+      if ! ${cli} --no-color apply --file ${webmailPlanFile} --json > "$webmail_out"; then
+        echo "mail: the webmail plan (Bulwark's Application/UpdateApps) failed to apply; mail itself is unaffected - see $webmail_out" >&2
+        cat "$webmail_out" >&2
+      fi
+    ''}
   '';
 
   # Traefik owns 80 and 443 on this host, so Stalwart cannot answer an HTTP-01

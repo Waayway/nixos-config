@@ -119,8 +119,10 @@ let
           inherit (cfg.relay) host port username;
           authSecretFile = "/run/stalwart/secrets/mailRelayPassword";
         };
-    inherit webmailApp;
   };
+  # Its own plan, never folded into mainPlan - tools/mailPlan.nix's own comment on
+  # mkWebmailPlan, and the module's comment on the call site, say why.
+  webmailPlan = plan.mkWebmailPlan { inherit webmailApp; };
   bootstrapPlan = plan.mkBootstrapPlan {
     hostName = cfg.hostName;
     domain = cfg.domain;
@@ -143,8 +145,8 @@ let
   routeOp = opOfType "MtaRoute";
   tlsStrategyOp = opOfType "MtaTlsStrategy";
   outboundOp = opOfType "MtaOutboundStrategy";
-  appOp = opOfType "Application";
-  actionOp = opOfType "Action";
+  appOp = lib.findFirst (op: op.object == "Application") null webmailPlan;
+  actionOp = lib.findFirst (op: op.object == "Action") null webmailPlan;
 
   domainValue = lib.head (lib.attrValues domainOp.value);
   accountValues = accountOp.value;
@@ -211,7 +213,6 @@ let
       inherit (relayedCfg.relay) host port username;
       authSecretFile = "/run/stalwart/secrets/mailRelayPassword";
     };
-    webmailApp = webmailAppOf relayedCfg;
   };
   relayedRouteOp = lib.findFirst (op: op.object == "MtaRoute") null relayedPlan;
   relayedOutboundOp = lib.findFirst (op: op.object == "MtaOutboundStrategy") null relayedPlan;

@@ -133,10 +133,6 @@ in
       dkimSelector,
       dkimKeyFile,
       relay,
-      # null, or { description, resourceUrl, urlPrefix } - a Stalwart `Application`
-      # (slice E3b: Bulwark Lite, pinned to a Nix-store `file://` zip, mounted at
-      # `urlPrefix`). Defaults to null so existing callers need not change.
-      webmailApp ? null,
     }:
     let
       sendAsAny = map (a: a.login) (lib.filter (a: a.sendAsAnyLocalAddress) accounts);
@@ -453,8 +449,26 @@ in
           tls = constExpr "'relay'";
         };
       }
-    ]
-    ++ lib.optionals (webmailApp != null) [
+    ];
+
+  # Plan 3 (optional, slice E3b): the webmail `Application` + `Action/UpdateApps`.
+  # Deliberately its own plan, applied by its own `stalwart-cli apply` call, never the
+  # main plan's: `Action/UpdateApps` re-fetches *every* registered Application, not just
+  # this one - including Stalwart's own built-in web admin UI default, still fetched
+  # from GitHub (module header, "Not done in this slice") - and a slow or failing fetch
+  # of that unrelated resource must not fail this call's *process exit code*, which
+  # (live, E3b run 1) it does: in a VM with no internet, the built-in default's fetch
+  # blocked Stalwart's own JMAP handler long enough that this very call's own HTTP
+  # request to it timed out, reporting `"status":"error"` for the `Action` op and a
+  # non-zero exit despite every other op in the batch (including this one's own
+  # `Application`) having applied cleanly. Mixed into the main, no-`--continue-on-error`
+  # plan, that would crash-loop mail delivery over a resource that has nothing to do
+  # with it; kept separate, mail.nix's apply script can let this one fail loudly without
+  # failing the unit (`mail.nix`'s own comment on the call site).
+  # webmailApp: { description, resourceUrl, urlPrefix }.
+  mkWebmailPlan =
+    { webmailApp }:
+    [
       {
         # Application has no documented business key of its own [live docs,
         # LITE-README.md: the install recipe plainly `create`s one, on the
@@ -462,7 +476,7 @@ in
         # module can guarantee is unique and stable across re-applies, and an
         # *explicit* matchOn skips the "comparable scalar" check a wildcard
         # match would fail here (urlPrefix is a Set<string>, not a scalar) -
-        # the same reasoning as Certificate's own matchOn above.
+        # the same reasoning as Certificate's own matchOn in mkMainPlan.
         "@type" = "upsert";
         object = "Application";
         matchOn = [ "urlPrefix" ];
@@ -478,12 +492,11 @@ in
         # "Creating [the Application] alone mounts nothing... Stalwart only
         # downloads bundles when the 'update applications' action runs, or
         # when it restarts" [live docs, LITE-README.md "Install"] - so this
-        # action is what actually (re-)mounts it. Unlike the
-        # NetworkListener/Certificate restart problem above, this needs no
-        # restart-after-apply step of its own: `resourceUrl` is a file://
-        # path into the Nix store, so running this on every start re-mounts
-        # from a local file, never refetches over the network, and the
-        # action itself is the thing that takes live effect, synchronously.
+        # action is what actually (re-)mounts it. `resourceUrl` is a file://
+        # path into the Nix store, so *this* Application's own share of the
+        # work never refetches over the network - the module header's own
+        # caveat is entirely about the *other*, pre-existing Application this
+        # action also happens to touch.
         "@type" = "create";
         object = "Action";
         value = {
