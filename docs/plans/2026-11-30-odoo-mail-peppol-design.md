@@ -281,7 +281,7 @@ from the real repository is an exit criterion and an owner task.
   alias domain `vanwaaijproductions.com`. Up to about 5 minutes delay.
 - DNS records (owner adds them by hand in Cloudflare, DNS-only, never
   proxied): A for `mail` and `odoo` (hestia has no public IPv6, so no
-  AAAA), MX, SPF, DKIM (public key in `/var/lib/stalwart/dkim/mail.dns` on
+  AAAA), MX, SPF, DKIM (public key printed by `scripts/stalwart-dkim-record.sh` on
   hestia), DMARC, TLS-RPT; MTA-STS and autoconfig later (they need an HTTPS
   host). rDNS (PTR) is set by the owner in the Hetzner console to
   `mail.vanwaaijproductions.com`. The exact list is

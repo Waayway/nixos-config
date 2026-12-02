@@ -184,8 +184,8 @@ journalctl -u stalwart -e
 
 The DNS record stays valid as long as that key is the one that is back. If the key is
 gone for good, let the module generate a new one (start the service with the directory
-empty) and publish the new record from `/var/lib/stalwart/dkim/mail.dns`
-(`docs/hestia-mail-dns.md`); mail signed with the old key fails DKIM until the new
+empty) and publish the new record, read with `scripts/stalwart-dkim-record.sh`
+(`docs/hestia-mail-dns.md`, record 5); mail signed with the old key fails DKIM until the new
 record propagates, which with `p=none` is survivable.
 
 ## Restore onto a fresh host

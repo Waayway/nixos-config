@@ -128,8 +128,8 @@ add them in. The checklist here is only the list of actions; check the result wi
       the provider's `include:` has to be in it, without one it is
       `v=spf1 ip4:157.90.114.18 -all`. The domain may publish exactly one SPF record,
       and it has none today.
-- [ ] **TXT `mail._domainkey`** = the one line in `/var/lib/stalwart/dkim/mail.dns` on
-      hestia (410 characters; paste it whole, Cloudflare splits it). Only possible
+- [ ] **TXT `mail._domainkey`** = the line printed by `scripts/stalwart-dkim-record.sh` on
+      hestia (about 400 characters; paste it whole, Cloudflare splits it). Only possible
       **after** the first apply, because the host generates the key then.
 - [ ] **TXT `_dmarc` → `v=DMARC1; p=none; rua=mailto:thijs@vanwaaijproductions.com; fo=1`**, and
       then the upgrade path in `docs/hestia-mail-dns.md`: two clean weeks → `quarantine`,
