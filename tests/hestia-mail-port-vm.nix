@@ -9,11 +9,11 @@
 #
 # What this proves, with the real module:
 #   1. the service reaches `active` and no error-level journal event is logged
-#      other than the two documented no-network markers (the bundled web admin
-#      UI fetch and the DnsResolver build warning - this VM has neither
-#      internet nor a resolver; hestia has both, so neither should reproduce
-#      there - see the module header and the port design doc, "the one thing
-#      the spike disproved rather than proved");
+#      other than the documented ones: the bundled web admin UI's fetch (this
+#      VM has no internet; hestia does, so it should not reproduce there) and
+#      this module's own two deliberate self-restarts (the bootstrap-mode
+#      race, then the NetworkListener-cleanup restart - both in the module's
+#      header, and both real on hestia's first deploy too, not just here);
 #   2. after the first start completes, only 25, 587, 993 and loopback 8080
 #      listen - a true negative (ss -ltn into a file, grepped, never a
 #      `grep -q` pipe);
@@ -272,13 +272,29 @@ pkgs.testers.runNixOSTest {
 
       JOURNAL = "/tmp/stalwart-journal.txt"
       LISTEN = "/tmp/ss.txt"
-      # The two no-network markers this VM is expected to log, every start,
-      # because it has neither internet (the bundled web admin UI fetch) nor a
-      # resolver (DnsResolver's build warning) - never seen on hestia, which has
-      # both. Same whitelist precedent as the D1 spike's own VM test.
+      # `-o cat` is what shows these are journald's own problem, not just this
+      # test's: journald drops every keyed field of a Stalwart event (field
+      # names must be A-Z/0-9/_, Stalwart's own are camelCase -
+      # crates/trc/src/event/enums.rs), so the bare description is *all* that
+      # is left to match on - "Resource error" with no URL, not
+      # "stalwartlabs/webui/releases" [confirmed live, run 2: a marker built
+      # from the full structured line never matched anything, because
+      # journalctl -o cat never shows that line in the first place]. This is
+      # the bundled web admin UI's fetch, expected every start because this
+      # VM has no internet; never seen on hestia, which has one. DnsResolver's
+      # own build warning does not reach -p err at all in this VM (confirmed:
+      # it is a WARN here, not an ERROR - this VM's resolv.conf differs from
+      # the D1 spike's own VM in exactly that respect), so it needs no entry.
+      #
+      # "Failed to start Stalwart..." is this module's *own* two deliberate
+      # self-failures (the bootstrap-mode race, then the NetworkListener-
+      # cleanup restart - both in mail.nix's header) - systemd logs every
+      # failed start attempt of a unit at error level under that same unit,
+      # so these are expected exactly twice on a truly fresh install, not a
+      # bug to chase.
       KNOWN_MARKERS = [
-          "stalwartlabs/webui/releases",
-          "DnsResolver",
+          "Resource error",
+          "Failed to start Stalwart 1.x mail server",
       ]
 
 
@@ -349,7 +365,7 @@ pkgs.testers.runNixOSTest {
               f" END {{ exit !found }}' {LISTEN}"
           )
 
-      with subtest("no error-level journal event other than the two documented no-network markers"):
+      with subtest("no error-level journal event other than the documented ones"):
           machine.succeed(f"journalctl -u stalwart --no-pager > {JOURNAL}")
           errors = machine.succeed("journalctl -u stalwart -p err --no-pager -o cat -q").splitlines()
           bad = [
