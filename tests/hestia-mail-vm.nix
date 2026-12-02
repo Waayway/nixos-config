@@ -955,10 +955,29 @@ in
           assert len(items) == 1, records
           dkim_id = items[0].get("id") or items[0].get("Id")
           assert dkim_id, items[0]
-          got = cli_json(f"get DkimSignature {dkim_id} --json")
-          public_key = got.get("publicKey") or got.get("PublicKey")
-          assert public_key, got
-          assert public_key.replace("\n", "") == want, (public_key, want)
+          # `publicKey` is absent from `get --json`'s output (found live, run
+          # 4: the object came back with every *input* field - domainId,
+          # selector, @type, id, stage - but not this read-only, computed
+          # one). The human-readable renderer does carry it under "Public
+          # Key:", the same recipe the design doc's own live check and
+          # mail.nix's prepare script both already point the operator at
+          # (docs/mail.md, E3) - so read that instead of --json here.
+          text_out = machine.succeed(f"{CLI} get DkimSignature {dkim_id}")
+          print(text_out)
+          lines = text_out.splitlines()
+          pk_idx = next((i for i, line in enumerate(lines) if "public key" in line.lower()), None)
+          assert pk_idx is not None, text_out
+          head = lines[pk_idx].split(":", 1)
+          collected = [head[1].strip()] if len(head) > 1 and head[1].strip() else []
+          for line in lines[pk_idx + 1 :]:
+              if not line.strip():
+                  break
+              if ":" in line and not line.startswith((" ", "\t")):
+                  break
+              collected.append(line.strip())
+          public_key = "".join(collected)
+          assert public_key, text_out
+          assert public_key == want, (public_key, want)
 
           # The signature name the module declares is the one Stalwart's own
           # default signing expression builds for a local sender domain, so a
