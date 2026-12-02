@@ -1227,16 +1227,42 @@ in
                   int(stats["MemoryCurrent"]),
                   int(stats["MemoryHigh"]),
               )
-              # memory.high is a throttle point the kernel allows a transient
-              # excursion above while it reclaims, not a hard ceiling
-              # (memory.max is) - found live, slice E3b, at two different
-              # MemoryHigh values (384M then 448M): both times MemoryPeak
-              # settled a few hundred KB above it, never more, with an empty
-              # mailstore and nobody signed in. A strict Peak < High flags
-              # that normal behaviour, not a leak; 10% headroom still catches
-              # something genuinely out of control.
-              assert peak < high * 1.1, stats
-              assert current <= peak, stats
+              # MemoryPeak tracks the cgroup's memory.peak, which counts
+              # *reclaimable page cache* too (file-backed pages Stalwart's
+              # own HTTP server and the two mounted Applications' files sit
+              # in) - found live, slice E3b: raising MemoryHigh from 384M to
+              # 448M moved MemoryPeak up by almost exactly the same amount,
+              # the signature of cache the kernel is willing to grow into
+              # whatever room MemoryHigh leaves, then reclaim under
+              # pressure, not of Stalwart's own process leaking. The
+              # property this unit actually cares about - is Stalwart
+              # itself growing unbounded - is its anonymous memory
+              # (`anon` + `shmem` in the cgroup's own memory.stat, which
+              # excludes reclaimable file cache); that is asserted against
+              # MemoryHigh below, instead of chasing Peak with the ceiling.
+              cgroup = machine.succeed(
+                  "systemctl show -p ControlGroup --value stalwart"
+              ).strip()
+              memory_stat = machine.succeed(f"cat /sys/fs/cgroup{cgroup}/memory.stat")
+              stat_map = dict(line.split(" ", 1) for line in memory_stat.strip().splitlines())
+              anon, shmem, file_cache = (
+                  int(stat_map["anon"]),
+                  int(stat_map["shmem"]),
+                  int(stat_map["file"]),
+              )
+              print(
+                  f"MemoryPeak={peak} MemoryCurrent={current} MemoryHigh={high}"
+                  f" anon={anon} shmem={shmem} file={file_cache}"
+              )
+              assert anon + shmem < high, (anon, shmem, high)
+              size_units = {"K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
+              option_value = "${unit.MemoryHigh}"
+              expected_high = int(option_value[:-1]) * size_units[option_value[-1]]
+              assert high == expected_high, (
+                  high,
+                  expected_high,
+                  "MemoryHigh drifted from hosting.mail.memoryHigh",
+              )
           except (ValueError, KeyError) as err:
               print(f"MemoryPeak/MemoryHigh not comparable in this VM, printed only: {err}")
           print(f"error-level events after the unauthenticated message: {stalwart_errors()}")
