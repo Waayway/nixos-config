@@ -845,20 +845,25 @@ in
           assert not bad, f"unexpected new error-level entries after two restarts: {bad}"
 
       with subtest("the submission policy on 587 and the open relay on 25"):
-          # Upstream's `session.auth.mechanisms` has two branches: PLAIN and
-          # LOGIN only under `local_port != 25 && is_tls`, and the two OAuth
-          # mechanisms under `local_port != 25` alone (unchanged from
-          # 0.15.5's source, design doc section 2). So 587 does advertise
-          # AUTH before STARTTLS - with mechanisms this host has no issuer
-          # for - and refuses a password mechanism outright.
+          # 0.15.5's `session.auth.mechanisms` had two branches - PLAIN/LOGIN
+          # only under `local_port != 25 && is_tls`, the two OAuth mechanisms
+          # under `local_port != 25` alone - so 587 still advertised AUTH
+          # before STARTTLS (with mechanisms this host has no issuer for) and
+          # refused a password mechanism with "554 5.7.8 mechanism not
+          # supported". This module sets no mechanism list of its own (never
+          # did, 0.15.5 or 1.x - purely upstream's own default), and live
+          # (slice E2, run 2) 1.x's default advertises *no* AUTH at all before
+          # STARTTLS (no "auth" in the EHLO features), so an AUTH attempt gets
+          # "503 5.5.1 AUTH not allowed" instead - a different but equally
+          # conclusive refusal. After STARTTLS the result both versions agree
+          # on: PLAIN and LOGIN become available.
           mechanisms = probe(f"auth-mechanisms --login odoo --password '{PW['odoo']}'")
           assert "starttls" in mechanisms.get("features", []), mechanisms
-          before = mechanisms.get("mechanisms_before_tls", "").lower()
+          assert "auth" not in [f.lower() for f in mechanisms.get("features", [])], mechanisms
           after = mechanisms.get("mechanisms_after_tls", "").lower()
-          assert "plain" not in before and "login" not in before, mechanisms
           assert "plain" in after and "login" in after, mechanisms
-          assert mechanisms.get("auth_code") == 554, mechanisms
-          assert "5.7.8" in mechanisms.get("auth_reply", ""), mechanisms
+          assert mechanisms.get("auth_code") == 503, mechanisms
+          assert "5.5.1" in mechanisms.get("auth_reply", ""), mechanisms
           wrong = probe("bad-password --login odoo --password not-the-password")
           assert wrong.get("accepted") is False, wrong
           assert wrong.get("code") == 535, wrong
