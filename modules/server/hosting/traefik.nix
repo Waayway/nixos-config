@@ -16,8 +16,12 @@
 #     to an app's backend), optional basic auth (an htpasswd file from 1Password via
 #     opnix, never in the store) with `exemptPaths` routed around it, and
 #     `denyPathPrefixes` for paths this host does not serve publicly (an app's database
-#     manager, say): a router at the highest priority with a loopback-only
-#     `ipAllowList`, so the internet gets 403 and the node itself still reaches them;
+#     manager, say) and/or `allowPathPrefixes` for a site that serves *almost nothing*
+#     publicly (a webmail's handful of API paths, say - an allow-list, not a blocklist
+#     with holes): routers at a loopback-only `ipAllowList`, so the internet gets 403 and
+#     the node itself still reaches them, with the allow-list's own holes at a higher
+#     priority still; plus optional `responseHeaders` for an app (like Stalwart's
+#     `Application` mechanism) that sends none of its own;
 #   - those routers live in `01-public-routes.toml` in the watched directory, next to the
 #     tailnet ones, which stay as they are.
 {
@@ -79,7 +83,14 @@ let
   # the real peer's: the internet is refused and a request from the node itself (an SSH
   # tunnel to 443, for a database manager one does need now and then) still passes.
   denyMiddleware = "deny-public";
-  denySites = lib.filterAttrs (_: site: site.denyPathPrefixes != [ ]) pub.sites;
+  # allowPathPrefixes turns a site into an allow-list (everything but these prefixes is
+  # denied, not "denyPathPrefixes with holes") by synthesising an implicit denial of "/"
+  # underneath it - the allow routers below sit at a higher priority, so they are the
+  # one hole in that denial, and nothing else is. A site may still name its own
+  # `denyPathPrefixes` on top (carved out of what the allow-list already lets through).
+  effectiveDeny = site: site.denyPathPrefixes ++ lib.optional (site.allowPathPrefixes != [ ]) "/";
+  denySites = lib.filterAttrs (_: site: effectiveDeny site != [ ]) pub.sites;
+  headerSites = lib.filterAttrs (_: site: site.responseHeaders != { }) pub.sites;
 
   prefixService = name: pre: "${name}-${slug pre}";
 
@@ -95,17 +106,20 @@ let
     in
     if matching == [ ] then name else prefixService name longest;
 
-  # Priorities as in the legacy compose stack: denials (200) over exemptions (100) over
-  # prefixes (75) over the site's catch-all (50), whatever the rule lengths. TLS comes
-  # from the entrypoint.
+  # Priorities as in the legacy compose stack: allow-list holes (300) over denials (200)
+  # over exemptions (100) over prefixes (75) over the site's catch-all (50), whatever the
+  # rule lengths. TLS comes from the entrypoint.
   siteRouters =
     name: site:
     let
       hostRule = "Host(`${site.host}`)";
+      middlewaresList =
+        lib.optional (hasAuth site) "${name}-auth"
+        ++ lib.optional (site.responseHeaders != { }) "${name}-headers";
       base = {
         entryPoints = [ "websecure" ];
       }
-      // lib.optionalAttrs (hasAuth site) { middlewares = [ "${name}-auth" ]; };
+      // lib.optionalAttrs (middlewaresList != [ ]) { middlewares = middlewaresList; };
     in
     {
       ${name} = base // {
@@ -150,7 +164,20 @@ let
           middlewares = [ denyMiddleware ];
           priority = 200;
         }
-      ) site.denyPathPrefixes
+      ) (effectiveDeny site)
+    )
+    // lib.listToAttrs (
+      map (
+        pre:
+        lib.nameValuePair "${name}-allow-${slug pre}" (
+          base
+          // {
+            rule = "${hostRule} && PathPrefix(`${pre}`)";
+            service = serviceFor name site pre;
+            priority = 300;
+          }
+        )
+      ) site.allowPathPrefixes
     );
 
   siteServices =
@@ -177,6 +204,12 @@ let
         };
       }
     ) authSites
+    // lib.mapAttrs' (
+      name: site:
+      lib.nameValuePair "${name}-headers" {
+        headers.customResponseHeaders = site.responseHeaders;
+      }
+    ) headerSites
     // lib.optionalAttrs (denySites != { }) {
       ${denyMiddleware}.ipAllowList.sourceRange = [
         "127.0.0.1/32"
@@ -243,10 +276,39 @@ let
           example = [ "/web/database" ];
           description = ''
             Prefixes (`PathPrefix(...)`) this host does not serve on the public
-            hostname: a router at the highest priority (200, over `exemptPaths`,
-            `pathPrefixes` and the catch-all) answers them 403 for every client but
-            loopback, so they stay reachable through an SSH tunnel to port 443 on the
-            node. Covers the paths below a prefix too (`/web/database/manager`).
+            hostname: a router at priority 200 (over `exemptPaths`, `pathPrefixes` and
+            the catch-all, but under `allowPathPrefixes`) answers them 403 for every
+            client but loopback, so they stay reachable through an SSH tunnel to port
+            443 on the node. Covers the paths below a prefix too
+            (`/web/database/manager`).
+          '';
+        };
+        allowPathPrefixes = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          example = [ "/webmail" ];
+          description = ''
+            When non-empty, turns this site into an allow-list: only these prefixes
+            (`PathPrefix(...)`, at priority 300 - over everything else, including
+            `denyPathPrefixes`) are served publicly, and every other path - including
+            `backend`'s own catch-all - answers 403 for every client but loopback, the
+            same way `denyPathPrefixes` does (an implicit `"/"` denial underneath this
+            list, not a second thing to keep in sync). Unlike `denyPathPrefixes` (a
+            blocklist with holes), a path not named here is denied even if nothing
+            explicitly denies it - for a site that serves nothing but a few API
+            endpoints to a browser (hosting.mail's webmail), that is the safer default.
+          '';
+        };
+        responseHeaders = lib.mkOption {
+          type = lib.types.attrsOf lib.types.str;
+          default = { };
+          example = {
+            "X-Content-Type-Options" = "nosniff";
+          };
+          description = ''
+            Extra response headers Traefik adds to every public router of this site,
+            for an app that (like Stalwart's `Application` mechanism) sends none of
+            its own. Header name -> value.
           '';
         };
         probePaths = lib.mkOption {
