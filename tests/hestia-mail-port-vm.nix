@@ -55,32 +55,32 @@ let
 
   acmeStorage = "/var/lib/traefik/acme.json";
 
-  acmeStore = pkgs.runCommand "mail-port-vm-acme"
-    {
-      nativeBuildInputs = [
-        pkgs.openssl
-        pkgs.jq
-      ];
-    }
-    ''
-      mkdir -p $out
-      openssl req -x509 -newkey rsa:2048 -noenc -days 3650 \
-        -subj "/CN=${hostName}" -addext "subjectAltName=DNS:${hostName}" \
-        -keyout $out/key.pem -out $out/cert.pem 2>/dev/null
-      jq -n \
-        --arg host ${hostName} \
-        --arg cert "$(base64 -w0 < $out/cert.pem)" \
-        --arg key "$(base64 -w0 < $out/key.pem)" \
-        '{ letsencrypt: {
-             Account: { Email: "hostmaster@${domain}", Registration: { }, PrivateKey: "" },
-             Certificates: [
-               { domain: { main: $host, sans: [ ] }, certificate: $cert, key: $key, Store: "default" }
-             ] } }' > $out/acme.json
-    '';
+  acmeStore =
+    pkgs.runCommand "mail-port-vm-acme"
+      {
+        nativeBuildInputs = [
+          pkgs.openssl
+          pkgs.jq
+        ];
+      }
+      ''
+        mkdir -p $out
+        openssl req -x509 -newkey rsa:2048 -noenc -days 3650 \
+          -subj "/CN=${hostName}" -addext "subjectAltName=DNS:${hostName}" \
+          -keyout $out/key.pem -out $out/cert.pem 2>/dev/null
+        jq -n \
+          --arg host ${hostName} \
+          --arg cert "$(base64 -w0 < $out/cert.pem)" \
+          --arg key "$(base64 -w0 < $out/key.pem)" \
+          '{ letsencrypt: {
+               Account: { Email: "hostmaster@${domain}", Registration: { }, PrivateKey: "" },
+               Certificates: [
+                 { domain: { main: $host, sans: [ ] }, certificate: $cert, key: $key, Store: "default" }
+               ] } }' > $out/acme.json
+      '';
 
   mailprobe = pkgs.writers.writePython3Bin "mailprobe" { flakeIgnore = [ "E501" ]; } ''
     import argparse
-    import email
     import imaplib
     import json
     import os
@@ -323,14 +323,31 @@ pkgs.testers.runNixOSTest {
           machine.succeed(f"ss -Hltn > {LISTEN}")
           listening = machine.succeed(f"cat {LISTEN}")
           print(listening)
+
+          def port_in_file(port):
+              # Same exact-port-match logic as port_up(), over the captured
+              # file rather than a live `ss` call - awk drains all input, so
+              # this is not the `grep -q`-at-the-end-of-a-pipe trap.
+              return (
+                  f"awk -v want={port}"
+                  " '{{ n = split($4, a, \":\"); if (a[n] == want) found = 1 }}"
+                  f" END {{ exit !found }}' {LISTEN}"
+              )
+
           for bad in (465, 995, 4190, 443):
-              machine.fail(f"grep -q ':{bad}\\\\b' {LISTEN}")
-          machine.succeed(f"grep -q ':${toString smtpPort}\\\\b' {LISTEN}")
-          machine.succeed(f"grep -q ':${toString submissionPort}\\\\b' {LISTEN}")
-          machine.succeed(f"grep -q ':${toString imapsPort}\\\\b' {LISTEN}")
-          # loopback only for the management interface
-          machine.succeed(f"grep -q '127.0.0.1:${toString httpPort}' {LISTEN}")
-          machine.fail(f"grep -q '[*]:${toString httpPort}\\\\b' {LISTEN}")
+              machine.fail(port_in_file(bad))
+          machine.succeed(port_in_file(${toString smtpPort}))
+          machine.succeed(port_in_file(${toString submissionPort}))
+          machine.succeed(port_in_file(${toString imapsPort}))
+          # loopback only for the management interface: a line whose port is
+          # exactly httpPort and whose address is not 127.0.0.1/::1 must not exist
+          machine.succeed(f"grep -qF '127.0.0.1:${toString httpPort}' {LISTEN}")
+          machine.fail(
+              f"awk -v want=${toString httpPort}"
+              " '{{ n = split($4, a, \":\"); port = a[n]; addr = substr($4, 1, length($4) - length(port) - 1);"
+              " if (port == want && addr != \"127.0.0.1\" && addr != \"::1\" && addr != \"[::1]\") found = 1 }}"
+              f" END {{ exit !found }}' {LISTEN}"
+          )
 
       with subtest("no error-level journal event other than the two documented no-network markers"):
           machine.succeed(f"journalctl -u stalwart --no-pager > {JOURNAL}")
