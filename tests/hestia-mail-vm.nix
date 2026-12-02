@@ -500,6 +500,7 @@ in
       import hashlib
       import json
       import ssl
+      import urllib.parse
 
       PROBE = "${probe}"
       DOMAIN = "${domain}"
@@ -1078,21 +1079,60 @@ in
           ).strip()
           print(f".well-known/jmap -> {well_known_code}")
 
-          # Observational only, deliberately not a hard assertion: Bulwark's
-          # real sign-in path (LITE-README.md "Sign-in": passwords go to
-          # Stalwart's own /api/auth and are exchanged at /auth/token) is
-          # Stalwart's own endpoint, not documented by Bulwark and not
-          # otherwise exercised anywhere in this repo - a guessed request
-          # shape must not fail this suite. This prints what the live server
-          # actually said, so the report states that rather than assuming it.
+          # Bulwark's real sign-in path (LITE-README.md "Sign-in": passwords
+          # go to Stalwart's own /api/auth) turned out, reading Stalwart's
+          # own source (the real 1.2.0 source this VM's own closure already
+          # built from - crates/http/src/auth/oauth/auth.rs's `LoginRequest`
+          # enum, `#[serde(tag = "type", rename_all = "camelCase")]`), to be
+          # the full OAuth2 authorization-code+PKCE flow, not a bare
+          # credential check: `authorize_code` validates the embedded OAuth
+          # `query` (client_id, redirect_uri, response_type, state, PKCE)
+          # *before* ever looking at the password (same file,
+          # `validate_login_query` runs first and short-circuits on
+          # failure). This host registers no OAuthClient for
+          # "bulwark-webmail" (hosting.mail.webmail carries no SSO option),
+          # so the honest live answer is a clean `invalid`/`redirect`
+          # LoginResponse at the client-resolution step, never reaching the
+          # password - the JMAP Basic-auth check above is what already
+          # proves the credential itself is good. What matters here, found
+          # live (run 3): a body missing the `type` discriminator made
+          # Stalwart log a "Bad resource parameters" JSON-deserialization
+          # error that then failed the *next* subtest's "no new errors"
+          # check - the real shape above must not do that again, checked
+          # directly in this subtest rather than hoping the next one stays
+          # quiet.
+          before_api_auth = stalwart_errors()
+          api_auth_query = (
+              "client_id=bulwark-webmail"
+              "&redirect_uri=" + urllib.parse.quote("https://${hostName}/webmail/", safe="")
+              + "&response_type=code&state=e3b-test-state"
+              "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+              "&code_challenge_method=S256"
+          )
+          api_auth_body = json.dumps(
+              {
+                  "type": "authCode",
+                  "accountName": "catchall@${domain}",
+                  "accountSecret": "${passwords.catchall}",
+                  "query": api_auth_query,
+              }
+          )
+          machine.succeed(
+              "cat > /tmp/api-auth-body.json <<'JSONEOF'\n" + api_auth_body + "\nJSONEOF"
+          )
           api_auth_code = machine.succeed(
               "curl -s -o /tmp/api-auth.json -w '%{http_code}'"
               " -H 'Content-Type: application/json'"
-              " -d '{\"username\":\"catchall@${domain}\",\"password\":\"${passwords.catchall}\"}'"
+              " --data-binary @/tmp/api-auth-body.json"
               " http://127.0.0.1:${toString httpPort}/api/auth"
           ).strip()
-          print(
-              f"/api/auth -> {api_auth_code}: {machine.succeed('cat /tmp/api-auth.json')}"
+          api_auth_response = machine.succeed("cat /tmp/api-auth.json")
+          print(f"/api/auth -> {api_auth_code}: {api_auth_response}")
+          api_auth_json = json.loads(api_auth_response)
+          assert "type" in api_auth_json, api_auth_json
+          added_by_api_auth = [line for line in stalwart_errors() if line not in before_api_auth]
+          assert not added_by_api_auth, (
+              f"/api/auth logged a new error-level event: {added_by_api_auth}"
           )
 
           # Restarting again must not make the Application/Action ops this
