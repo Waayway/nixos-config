@@ -92,6 +92,10 @@
 # 0.15.5's reasoning (docs/mail.md) - the stores are in PostgreSQL, not in
 # Stalwart's own process, so there is little reason 1.x's floor should differ;
 # re-measure after the VM test and replace the number if it does not hold.
+#
+# Owner decision 2026-12-02: `accounts.<name>.description` is dropped
+# entirely (E1 kept it as a documented no-op; 1.x's Account has no field for
+# free text at all, so the option bought nothing).
 {
   config,
   lib,
@@ -484,11 +488,6 @@ let
           default = false;
           description = "Give the account the built-in Admin role, so it may sign in to Stalwart's web interface.";
         };
-        description = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          description = "What the mailbox is for; not currently rendered anywhere (Account has no 1.x field for it that this module writes - see the report).";
-        };
         passwordReference = lib.mkOption {
           type = lib.types.str;
           default = "op://Homelab/stalwart-account-${name}/password";
@@ -741,18 +740,10 @@ lib.optionalAttrs hostPlatform.isLinux {
     # added beside them. mkDefault throughout, so a host can redirect any of
     # it without mkForce.
     hosting.mail.accounts = {
-      catchall = {
-        description = lib.mkDefault ''
-          Odoo's reply address (catchall@<domain>): invoice-alias replies
-          land here once the owner declares the alias, fetched over IMAP
-        '';
-      };
-      bounce = {
-        description = lib.mkDefault "Odoo's bounce mailbox: delivery failures, fetched over IMAP";
-      };
+      catchall = { };
+      bounce = { };
       odoo = {
         sendAsAnyLocalAddress = lib.mkDefault true;
-        description = lib.mkDefault "Odoo's submission account: outgoing mail on 587, nothing reads its mailbox";
       };
     };
 

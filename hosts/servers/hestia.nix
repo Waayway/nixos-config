@@ -59,12 +59,9 @@
       hostName = "mail.vanwaaijproductions.com";
       accounts = {
         thijs = {
-          description = "Thijs";
           admin = true;
         };
-        noreply = {
-          description = "Outgoing mail of the owner's web apps";
-        };
+        noreply = { };
       };
     };
 
