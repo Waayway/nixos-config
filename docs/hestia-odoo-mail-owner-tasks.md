@@ -100,13 +100,27 @@ slices append to this file.
 - [ ] **Enter the mail settings in Odoo once** (outgoing server, alias domain,
       the two incoming servers): `docs/mail.md`, "How Odoo is wired".
 - [ ] **Measure Stalwart's memory** (`systemctl status stalwart`, `systemd-cgtop -m`)
-      and replace the estimate in `hosting.mail.memoryHigh`, as for Odoo - not yet
-      re-measured under 1.x (the port's own VM run did not capture it).
-- [ ] **Decide the webmail** (the owner dislikes Roundcube, so nothing is installed).
-      The plan is **Bulwark Lite**, served by Stalwart itself as an `Application` at
-      `/webmail` (a later slice, E3b) - `hosting.mail.webmail` exists only to reserve
-      the name today and fails the evaluation if set; whatever actually lands gets its
-      own public site for `webmail.vanwaaijproductions.com`.
+      and replace the estimate in `hosting.mail.memoryHigh` (448M, raised in slice E3b
+      once Bulwark Lite's bundle pushed an empty-mailstore VM close to the old 384M
+      ceiling), as for Odoo - still not measured against a real mailbox in actual use.
+- [x] **Decide the webmail** (Q18, decided 2026-12-01/02): **Bulwark Lite**, served by
+      Stalwart itself as an `Application` at `/webmail` - not Roundcube. Implemented in
+      slice E3b; reachable at `https://mail.vanwaaijproductions.com/webmail` once the
+      `mail` DNS record and the certificate exist (both already required for mail
+      itself - nothing new to add to DNS for this). `docs/mail.md`'s "Webmail" section
+      has the full picture, including what it cannot do (no SSO, no push, no settings
+      sync; AGPL-3.0-only).
+- [ ] **Register an `OAuthClient` for Bulwark** (`bulwark-webmail`, public, no secret,
+      redirect URI `https://mail.vanwaaijproductions.com/webmail/`) if the first real
+      sign-in from a browser does not work on its own - not exercised by any VM test
+      (no browser), and whether Stalwart 1.x auto-registers an unknown client id on
+      first use is **[unverified]** here. `docs/mail.md`'s "Webmail" section has the
+      exact field values.
+- [ ] **Approve the Bulwark Lite release pin whenever it is bumped**
+      (`hosting.mail.bulwark.{version,hash}`, `modules/server/hosting/mail.nix`):
+      the sha256 the module carries, checked against the tag's own `.sha256` file and a
+      fresh download - Stalwart itself checks neither when it reads the `file://`
+      resource. Current pin: 1.22.1.
 
 ## DNS (slice B2.1): the records, in `docs/hestia-mail-dns.md`
 

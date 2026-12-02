@@ -36,8 +36,9 @@ Nothing here has been run **on hestia itself**: the agent has no SSH access to i
  internet --25-------> Stalwart     inbound mail for @vanwaaijproductions.com
  internet --587------> Stalwart     submission: authenticated, STARTTLS
  internet --993------> Stalwart     IMAP over TLS (Odoo, and a human client later)
- internet --80/443---> Traefik      ACME for mail.vanwaaijproductions.com; every
-                                    other request to that host gets 403
+ internet --80/443---> Traefik      ACME for mail.vanwaaijproductions.com; with
+                                    webmail (below) an allow-list of exactly the
+                                    paths it needs, everything else 403
  Traefik  --8080-----> Stalwart     JMAP, the management API and the web interface,
                                     on 127.0.0.1 only
  Stalwart --5432-----> PostgreSQL   unix socket /run/postgresql, database `stalwart`
@@ -541,15 +542,80 @@ certificate, which would mean turning off the very check that matters to test it
 
 ## Memory
 
-`hosting.mail.memoryHigh` defaults to `384M` (`MemoryHigh` of `stalwart.service`; no
+`hosting.mail.memoryHigh` defaults to `448M` (`MemoryHigh` of `stalwart.service`; no
 `MemoryMax` - a throttled mail server is slow, a killed one loses sessions).
 `OOMScoreAdjust = 200`: between PostgreSQL's `-500` and Odoo's `+500`, so of the two
 services on top of the database, Odoo (the one that grows) is reached for first. Carried
-over unchanged from 0.15.5's reasoning: the stores are in PostgreSQL, not in Stalwart's
-own process, so there is little reason 1.x's floor should differ - but this has **not**
-been re-measured under 1.x yet (the port's own VM run did not capture `MemoryPeak`;
-`docs/hestia-odoo-mail-owner-tasks.md` already has the item to measure it for real on
-hestia and feed the number back).
+over from 0.15.5's reasoning (384M) - the stores are in PostgreSQL, not in Stalwart's
+own process, so there is little reason 1.x's floor should differ - but slice E3b's VM
+run measured `MemoryPeak` for the first time under 1.x and found it already close to
+the old 384M ceiling with an empty mailstore, nobody signed in, Bulwark Lite's bundle
+merely mounted: raised to 448M. Still **not** measured against a real mailbox in actual
+use (`docs/hestia-odoo-mail-owner-tasks.md` already has the item to measure it for real
+on hestia and feed the number back).
+
+## Webmail
+
+Bulwark Lite (slice E3b, owner decision 2026-12-01/02), served by Stalwart itself as an
+`Application`, reachable at `https://mail.vanwaaijproductions.com/webmail` once the DNS
+record and the certificate exist. Not a Node process, not a container: the release zip
+is fetched into the Nix store at build time (`hosting.mail.bulwark.{version,hash}`) and
+mounted from a `file://` path - nothing downloaded by Stalwart at runtime, and sign-in
+is the mailbox login and password (no SSO, no `oauthClientId` set).
+
+- **How it is wired.** `tools/mailPlan.nix`'s `mkWebmailPlan` renders an `Application`
+  (`upsert`, matched on `urlPrefix` - its own natural key) plus `Action/UpdateApps`
+  (`create`, every start - the two-step shape the real install docs require: creating
+  the `Application` alone mounts nothing). This is its own plan, applied by its own
+  `stalwart-cli apply` call, deliberately never folded into the main one: found live
+  (E3b run 1), `Action/UpdateApps` also re-fetches Stalwart's *own* built-in web admin
+  UI default (still from GitHub - see "Deliberately missing" below), and a slow or
+  failing fetch of that unrelated resource must not crash-loop mail delivery over it, so
+  this call's own failure is only logged, never fails the unit.
+- **The public surface.** `hosting.traefik.public.sites.mail` is now an allow-list
+  (`allowPathPrefixes`, `modules/server/hosting/traefik.nix`) of exactly
+  `/webmail`, `/.well-known/jmap`, `/jmap`, `/api/auth` and `/auth` - confirmed against
+  the real Bulwark docs (not guessed): `/.well-known/jmap` and `/jmap` are the JMAP
+  discovery/session/upload/download endpoints; `/api/auth` and `/auth` (which covers
+  `/auth/token` and, on Stalwart 1.x, `/auth/register`) are Stalwart's own sign-in
+  endpoints. `auth` and `jmap` are first-path segments Stalwart reserves to itself
+  (a bundle can never mount there), so allowing the whole prefix exposes nothing beyond
+  Stalwart's own authentication/JMAP surface; `/api` stays denied as a whole (it also
+  holds the admin-only management API) except that one named sub-path. Everything else
+  on this host still answers 403 for every client but loopback, same as before this
+  slice - the allow-list is a hole poked in a default denial, not the other way round.
+  A `Content-Security-Policy: frame-ancestors 'none'` and `X-Content-Type-Options:
+  nosniff` header is added for the whole site (`responseHeaders`): Stalwart's own
+  `Application` mechanism sends neither, and Bulwark's entry document already carries
+  its own restrictive CSP meta tag for everything *except* `frame-ancestors` (which a
+  `<meta>` element cannot carry at all, per the CSP spec - only an HTTP header can), so
+  this header adds exactly that one directive and nothing that could collide with the
+  bundle's own policy.
+- **Signing in.** The password form goes through Stalwart's own `/api/auth` and
+  `/auth/token` endpoints - a real OAuth2 authorization-code+PKCE exchange, not a bare
+  credential check (read from the real 1.2.0 source,
+  `crates/http/src/auth/oauth/auth.rs`'s `LoginRequest` enum). No `OAuthClient` is
+  registered for Bulwark's default client id (`bulwark-webmail`) on this host, since
+  there is no SSO requirement - the first real sign-in from a browser needs one of two
+  things to actually complete: either create an `OAuthClient` with that id (public
+  client, no secret, the redirect URI `https://mail.vanwaaijproductions.com/webmail/`),
+  or rely on whatever auto-registration behaviour the real server shows on first use
+  (not exercised here - **[unverified]**, open question below).
+- **What it cannot do.** No SSO/OIDC (by design - mailbox password only), no push
+  notifications, no settings sync across devices, no plugins (S/MIME is a plugin), no
+  admin console (Stalwart's own web UI already covers that), no office document editing.
+  Licence: **AGPL-3.0-only**, with an additional app-store permission marked
+  **provisional** in the upstream LICENSE file pending every earlier contributor's
+  consent - irrelevant here (nobody is distributing through an app store), and running
+  an unmodified upstream build changes nothing about the obligations plain AGPL-3.0
+  already carries.
+- **Bumping the pin.** `hosting.mail.bulwark.version`/`.hash`: pick the new release tag
+  from `github.com/bulwarkmail/webmail/releases` (tags carry no `v` prefix), download
+  `bulwark-lite-stalwart.zip` and its `.sha256` file from that tag, confirm `sha256sum`
+  matches the `.sha256` file, convert to SRI (`nix hash convert --hash-algo sha256 --to
+  sri <hex>`), and have the owner approve the new hash
+  (`docs/hestia-odoo-mail-owner-tasks.md`) before this module is ever applied with it -
+  Stalwart itself checks no hash or signature when it reads a `file://` resource.
 
 ## What to verify after the first start
 
@@ -622,11 +688,15 @@ restart keeps the mailbox and the listeners.
 
 ## Deliberately missing
 
-- **Webmail.** The owner has not chosen one (not Roundcube). The plan is **Bulwark
-  Lite**, served by Stalwart itself as an `Application` at `/webmail` (AGPL-3.0,
-  single-digit MiB, no new public surface beyond the JMAP path a webmail needs anyway) -
-  a later slice (E3b); the option `hosting.mail.webmail` exists only to reserve the name
-  and **fails the evaluation** if set, rather than pretending.
+- **Pinning Stalwart's own bundled web admin UI** (`upkgs.stalwart_1.webui` builds a
+  `webui.zip` in the right shape for the same `file://` `Application` trick as Bulwark's
+  own) the same way, which would stop every start from trying to fetch it from GitHub
+  (the module header's own note). Still open because the *existing* `Application`
+  object `insert_safe_defaults` inserts for it has an unknown `matchOn` key - finding it
+  needs a live `stalwart-cli query Application` against a running server, its own VM
+  run, which slice E3b's budget (3-5 runs, spent getting Bulwark itself right) did not
+  have room for. hestia has internet, so the fetch itself should succeed quickly there;
+  the VM test still whitelists the failure/delay it causes with no network.
 - **The rest of the DNS records** (MX, SPF, DMARC, MTA-STS, TLS-RPT, autoconfig):
   `docs/hestia-mail-dns.md` generates the exact list; none of it comes from
   `Domain.dnsZoneFile` (see "DKIM" above for why).

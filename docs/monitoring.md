@@ -52,7 +52,10 @@ What watches the homelab, where it runs, and how to change it. Design:
   - Public sites: the same exporter (job `public`) probes `https://<host><path>` for every
     `probePaths` entry of every `hosting.traefik.public.sites` site in the flake
     (`tools.publicSitesFrom`; hestia's Odoo portal, `docs/odoo.md`) by its public
-    name, and records the certificate's expiry (`probe_ssl_earliest_cert_expiry`).
+    name, and records the certificate's expiry (`probe_ssl_earliest_cert_expiry`). The
+    mail site adds one entry of its own once a webmail is configured (slice E3b):
+    `/webmail/`, expecting 200 - everything else on that host still answers 403 and is
+    not probed, by design (`docs/mail.md`).
   - Public mail ports: the same exporter opens a TCP connection every 5 minutes to each
     port a host with `hosting.mail` binds to the internet - hestia's 25, 587 and 993.
     Which *hosts* get probed is still read from the flake (`hosting.mail.enable`), but
