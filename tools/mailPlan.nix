@@ -518,4 +518,31 @@ in
         };
       }
     ];
+
+  # Plan 4 (slice F1): makes the just-applied main plan take live effect.
+  # `stalwart-cli apply` only writes registry objects; the running process's
+  # `Core` (session/MTA/listener settings it reads, including
+  # MtaStageRcpt.allowRelaying) is rebuilt only by an explicit reload
+  # (crates/common/src/cache/reload.rs: `reload_registry` -> `Core::parse` ->
+  # `self.inner.shared_core.store(core.into())`) - confirmed from the 1.2.0
+  # source, not guessed: `Action::ReloadSettings` is a tuple variant of
+  # `ReloadSettingsResult { warnings: Map<String> }`, itself `#[serde(default)]`,
+  # so a bare `{"@type":"ReloadSettings"}` with no body is a complete, valid
+  # `create` (crates/registry/src/schema/structs.rs,
+  # crates/jmap/src/registry/mapping/action.rs's `action_set`). Idempotent and
+  # cheap (mail.nix's own comment on the call site says why it always runs,
+  # not just when the module suspects a change) - unlike `Action::UpdateApps`
+  # above, this never touches the network, so it carries none of that op's
+  # failure modes.
+  mkReloadPlan = [
+    {
+      "@type" = "create";
+      object = "Action";
+      value = {
+        "act-reload" = {
+          "@type" = "ReloadSettings";
+        };
+      };
+    }
+  ];
 }

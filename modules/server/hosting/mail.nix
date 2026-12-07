@@ -10,12 +10,13 @@
 # (verbatim `config.json`), not a settings file, and everything else is a
 # database object reached over JMAP. There is nothing to reuse from that
 # nixpkgs module for 1.x beyond its hardening block and dataDir convention,
-# both copied below. Three findings from the port design shaped this module -
-# the first two are read from the 1.2.0/stalwart-cli 2.0.0 source and the
-# live schema (`stalwart-cli describe`); the third was found only by actually
-# running a standalone 1.2.0 server outside a VM (slice E1 rehearsal) and
-# *contradicts* the design doc's own proposed fix, which is why the log is
-# the authority here, not the doc:
+# both copied below. Four findings shaped this module - the first two are
+# read from the 1.2.0/stalwart-cli 2.0.0 source and the live schema
+# (`stalwart-cli describe`); the third was found only by actually running a
+# standalone 1.2.0 server outside a VM (slice E1 rehearsal) and *contradicts*
+# the design doc's own proposed fix, which is why the log is the authority
+# here, not the doc; the fourth (slice F1) was found live on hestia itself,
+# after the first three had already shipped:
 #
 #  1. Bootstrap. A blank `config.json` starts the server in bootstrap mode,
 #     where the only object reachable is the `Bootstrap` singleton. One
@@ -77,6 +78,24 @@
 #     `Restart=on-failure` gives the unit the fresh process it actually needs.
 #     Treat this header note as superseding the design doc's "short bounded
 #     retry" line.
+#
+#  4. (slice F1, found live on hestia 2026-12-07) Point 3 above is only about
+#     listeners and certificates; everything else the main plan writes -
+#     MtaStageAuth/Rcpt, the relay objects, Tracer, SystemSettings - lives in
+#     the running process's `Core`, which `apply` also never rebuilds
+#     (crates/common/src/cache/reload.rs: only an explicit reload calls
+#     `Core::parse` and swaps `self.inner.shared_core`). A plan change to one
+#     of these fields - `MtaStageRcpt.allowRelaying` going from a constant
+#     `false` to the authenticated-relay expression, in the incident that
+#     found this - applies to the database but not to the live process,
+#     because the unit starts Stalwart (which loads whatever Core the
+#     database held at that moment) *before* `ExecStartPost` applies the new
+#     plan; the process is one version behind until something restarts it.
+#     The fresh-install path never showed this: it restarts anyway, for the
+#     NetworkListener cleanup in point 3. Fixed by applying a one-op
+#     `Action.ReloadSettings` plan (`tools/mailPlan.nix`'s `mkReloadPlan`) as
+#     its own call, after the main plan and after point 3's own
+#     cleanup-triggered restart check - see the call site in `apply` below.
 #
 # Webmail (slice E3b, owner decision 2026-12-01/02): Bulwark Lite, served by Stalwart
 # itself as an `Application` at urlPrefix "/webmail" - no Node process, no container, no
@@ -301,6 +320,14 @@ let
     lib.concatMapStringsSep "\n" builtins.toJSON (plan.mkWebmailPlan { inherit webmailApp; }) + "\n"
   );
 
+  # Applied by its own call, after the main plan (see the call site in `apply`
+  # below for why this is not folded into the main plan file itself - slice
+  # F1, same reasoning as mkWebmailPlan's own separation: a shared file must
+  # not let one op's failure policy gate another's).
+  reloadPlanFile = pkgs.writeText "stalwart-reload-plan.ndjson" (
+    lib.concatMapStringsSep "\n" builtins.toJSON plan.mkReloadPlan + "\n"
+  );
+
   # A unit's PATH is whatever systemd's default is, so every script below sets
   # its own; the tools that matter are named with their store path anyway.
   scriptPath = lib.makeBinPath [
@@ -464,6 +491,28 @@ let
     if grep -q '"stage":"cleanup"' "$out" && grep -q '"object":"NetworkListener"' "$out"; then
       echo "mail: NetworkListener's defaults were just replaced; failing this start on purpose so Restart=on-failure gives the real listeners a fresh process" >&2
       exit 1
+    fi
+
+    # Makes the plan just applied above take live effect (slice F1, found on
+    # hestia 2026-12-07): `stalwart-cli apply` only writes registry objects,
+    # it does not rebuild the running process's `Core` - the running Stalwart
+    # kept refusing relay for a signed-in account after a rebuild that had
+    # already changed MtaStageRcpt.allowRelaying in the database, because
+    # this unit starts the process first (it loads whatever Core the database
+    # held at boot), then applies the plan; without this call the running
+    # process stays one version behind until the next restart. Not needed
+    # when the branch above already exits 1: that always restarts the
+    # process, and a fresh process parses Core straight from the database it
+    # just applied to, same as a reload would. Its own call, its own output
+    # file (tools/mailPlan.nix's own comment on mkReloadPlan says why), and a
+    # failure here is only logged, never fatal: leaving the old Core in place
+    # is better than crash-looping mail delivery over a reload that cannot
+    # apply.
+    reload_out=${runtimeDir}/apply-reload.json
+    rm -f "$reload_out"
+    if ! ${cli} --no-color apply --file ${reloadPlanFile} --json > "$reload_out"; then
+      echo "mail: the reload action failed to apply; the running process may still be serving stale settings - see $reload_out" >&2
+      cat "$reload_out" >&2
     fi
 
     ${lib.optionalString (cfg.webmail != null) ''

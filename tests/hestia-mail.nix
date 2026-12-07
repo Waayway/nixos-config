@@ -123,6 +123,11 @@ let
   # Its own plan, never folded into mainPlan - tools/mailPlan.nix's own comment on
   # mkWebmailPlan, and the module's comment on the call site, say why.
   webmailPlan = plan.mkWebmailPlan { inherit webmailApp; };
+  # Slice F1: makes the main plan's own writes take live effect. A constant
+  # (mkReloadPlan takes no arguments, unlike every other plan above), so
+  # there is nothing for a host's own config to vary - the checks below are
+  # about its *shape* against the other plans, not a value this module chose.
+  reloadPlan = plan.mkReloadPlan;
   bootstrapPlan = plan.mkBootstrapPlan {
     hostName = cfg.hostName;
     domain = cfg.domain;
@@ -324,6 +329,17 @@ assert (lib.head (lib.attrValues appOp.value)).urlPrefix == { "/webmail" = true;
 assert actionOp."@type" == "create";
 assert (lib.head (lib.attrValues actionOp.value))."@type" == "UpdateApps";
 assert webmailAppOf noWebmail.hosting.mail == null;
+
+# the reload plan (slice F1): exactly one op, the same operation discipline
+# (a `create` of an `Action`) as the webmail plan's own UpdateApps op above -
+# but a distinct action, never the same one
+assert lib.length reloadPlan == 1;
+assert (lib.head reloadPlan).object == actionOp.object;
+assert (lib.head reloadPlan)."@type" == actionOp."@type";
+assert (lib.head (lib.attrValues (lib.head reloadPlan).value))."@type" == "ReloadSettings";
+assert
+  (lib.head (lib.attrValues (lib.head reloadPlan).value))."@type"
+  != (lib.head (lib.attrValues actionOp.value))."@type";
 
 # secrets: every credential the unit loads is an opnix item of the Homelab
 # vault, root-owned, mode 0400, and readable only by this unit; no credential
