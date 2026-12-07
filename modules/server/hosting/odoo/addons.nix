@@ -85,8 +85,14 @@ let
   # python-jose moves with it instead of landing in the environment twice.
   odooPython = (lib.head pkgs.odoo19.dependencies).pythonModule;
 
+  # python-jose is what auth_oidc imports; phonenumbers is declared by account_peppol
+  # (`external_dependencies`), which the migrated Odoo Online database has installed:
+  # without it `odoo -u base` fails on that module (found in the migration rehearsal).
   odooWithAddonDeps = pkgs.odoo19.overridePythonAttrs (prev: {
-    dependencies = prev.dependencies ++ [ odooPython.pkgs.python-jose ];
+    dependencies = prev.dependencies ++ [
+      odooPython.pkgs.python-jose
+      odooPython.pkgs.phonenumbers
+    ];
   });
 in
 lib.optionalAttrs hostPlatform.isLinux {
@@ -94,7 +100,7 @@ lib.optionalAttrs hostPlatform.isLinux {
     package = lib.mkOption {
       type = lib.types.package;
       default = odooWithAddonDeps;
-      defaultText = lib.literalMD "`pkgs.odoo19` with python-jose in its environment (`auth_oidc` imports it)";
+      defaultText = lib.literalMD "`pkgs.odoo19` with python-jose (`auth_oidc` imports it) and phonenumbers (`account_peppol` needs it) in its environment";
       description = ''
         The Odoo package. Its default is nixpkgs' odoo19 with python-jose added; a
         plain `pkgs.odoo19` cannot install `auth_oidc` (Odoo refuses a module whose
@@ -114,7 +120,7 @@ lib.optionalAttrs hostPlatform.isLinux {
       description = ''
         The pinned OCA addon directories, added to `services.odoo.addons` ahead of
         `hosting.odoo.addons`. Read-only: the pins belong to this file, because the
-        Odoo package has to match them (python-jose).
+        Odoo package has to match them (python-jose, phonenumbers).
       '';
     };
   };
