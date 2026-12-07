@@ -709,6 +709,7 @@ restart keeps the mailbox and the listeners.
 | `Resource error` / `Configuration build error` on *every* start, not just the two deliberate ones | The web admin UI fetch or the DNS resolver cannot reach the internet | Not expected on hestia (it has both); if it happens, check hestia's own internet/DNS first, not this module |
 | `stalwart-cli: error: error sending request` | The HTTP listener is not answering yet (right after a start), or the wrong `--url` | Wait a few seconds; confirm `ss -ltnp \| grep 8080` is loopback-only and reachable from where you are running the command |
 | A changed rule is in the database but not in effect (e.g. relay/recipient policy) | The running process loads settings at start; the unit reloads after apply, but only for the plan it just applied | `systemctl restart stalwart` is the manual equivalent - see "Why the unit reloads after every apply" |
+| Every outbound/inbound lookup takes exactly 15s; journal shows `MX record lookup failed`, `Error fetching MTA-STS policy` | The system resolver path is broken (found live on hestia, 2026-12-07: systemd-resolved's stub racing a flapping Tailscale DNS) | Set `hosting.mail.dnsServers` (e.g. `[ "1.1.1.1" "9.9.9.9" ]`); expect a harmless "DNSSEC unavailable, DANE disabled" warning afterwards (`DnsResolver.Custom` does not speak DNSSEC) |
 
 ## Deliberately missing
 

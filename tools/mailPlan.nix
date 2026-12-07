@@ -133,6 +133,7 @@ in
       dkimSelector,
       dkimKeyFile,
       relay,
+      dnsServers,
     }:
     let
       sendAsAny = map (a: a.login) (lib.filter (a: a.sendAsAnyLocalAddress) accounts);
@@ -459,6 +460,33 @@ in
             }
           ] "'relay'";
           tls = constExpr "'relay'";
+        };
+      }
+    ]
+    ++ lib.optionals (dnsServers != [ ]) [
+      {
+        # Stalwart's own default (the schema's `DnsResolver.Default` variant)
+        # queries the system resolver, which on hestia is systemd-resolved's
+        # stub (127.0.0.53, search domain from the Tailscale netmap) racing
+        # a flapping Tailscale DNS (100.100.100.100) - live, every outbound
+        # lookup (MX, MTA-STS, TLS-RPT) and inbound SPF/DMARC lookup took
+        # exactly 15s and the MX lookup failed outright, so no mail could
+        # leave. The owner applied this by hand on hestia (2026-12-07,
+        # stalwart-cli 2.0.0 against 1.2.0) - this is that exact shape, now
+        # owned by the module. `port` is always 53 here: nothing in
+        # `hosting.mail.dnsServers` (a bare list of IPs) can express a
+        # different one, and nothing has needed one yet.
+        "@type" = "update";
+        object = "DnsResolver";
+        value = {
+          "@type" = "Custom";
+          servers = listOf (
+            map (addr: {
+              protocol = "udp";
+              address = addr;
+              port = 53;
+            }) dnsServers
+          );
         };
       }
     ];

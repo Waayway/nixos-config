@@ -306,6 +306,7 @@ let
               inherit (cfg.relay) host port username;
               authSecretFile = "${secretsDir}/${relaySecret}";
             };
+        inherit (cfg) dnsServers;
       }
     )
     + "\n"
@@ -764,6 +765,30 @@ lib.optionalAttrs hostPlatform.isLinux {
         host and checked it from hestia itself. Only silences the module's
         "no relay, Hetzner blocks 25" warning when `relay` is null; it does
         not change anything Stalwart is given.
+      '';
+    };
+
+    dnsServers = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [
+        "1.1.1.1"
+        "9.9.9.9"
+      ];
+      description = ''
+        IP addresses of DNS resolvers Stalwart itself should query over UDP
+        port 53 (`DnsResolver.Custom`), instead of its own default (the
+        system resolver). Empty (the default, and what every VM test uses)
+        keeps the system resolver.
+
+        Found live on hestia (2026-12-07): the system resolver there is
+        systemd-resolved's stub (127.0.0.53, search domain from the
+        Tailscale netmap) racing a flapping Tailscale DNS (100.100.100.100),
+        and every outbound lookup (MX, MTA-STS, TLS-RPT) and inbound
+        SPF/DMARC lookup took exactly 15s, with the MX lookup failing
+        outright - no mail could leave. Setting this silences that; expect
+        a harmless "DNSSEC unavailable, DANE disabled" warning once it is
+        set (`DnsResolver.Custom` does not speak DNSSEC), see docs/mail.md.
       '';
     };
 
