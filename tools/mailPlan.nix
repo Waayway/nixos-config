@@ -277,7 +277,19 @@ in
         "@type" = "update";
         object = "MtaStageRcpt";
         value = {
-          allowRelaying = constExpr "false"; # no open relay
+          # No open relay, but a signed-in account may send to any domain: the
+          # same expression as upstream's own default, and 0.15.5's
+          # (`!is_empty(authenticated_as)`). A constant `false` here (this
+          # module's first 1.x port) refused every authenticated submission to
+          # a recipient outside the domain: a reply from the webmail, and
+          # every mail Odoo sends to a customer ("Relay not allowed", found on
+          # hestia's first real use, 2026-12-07).
+          allowRelaying = ifExpr [
+            {
+              if_ = "!is_empty(authenticated_as)";
+              then_ = "true";
+            }
+          ] "false";
         };
       }
       {
