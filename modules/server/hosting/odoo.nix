@@ -1,7 +1,8 @@
 # Odoo 19 Community (invoicing) on the app-hosting node, behind this host's public
 # Traefik (`hosting.traefik.public`), with PostgreSQL beside it on the same machine.
-# Plan: docs/plans/2026-11-30-odoo-mail-peppol-design.md; the addons and the Odoo
-# package are in odoo/addons.nix, the operator's manual in docs/odoo.md. NixOS only.
+# Plan: docs/plans/2026-11-30-odoo-mail-peppol-design.md; the OCA addons and the
+# Odoo package are in odoo/addons.nix, the Oteny community addons in
+# odoo/oteny.nix, the operator's manual in docs/odoo.md. NixOS only.
 #
 # Shape of the deployment (Odoo's own "deploy" documentation for a single database
 # behind a proxy): `proxy_mode` on, HTTP and the gevent/websocket worker bound to
@@ -43,7 +44,7 @@ let
   geventPort = 8072;
   mib = 1024 * 1024;
 
-  addons = cfg.ocaAddons ++ cfg.addons;
+  addons = cfg.ocaAddons ++ cfg.otenyAddons ++ cfg.addons;
 
   start = pkgs.writeShellScript "odoo-start" ''
     set -euo pipefail
