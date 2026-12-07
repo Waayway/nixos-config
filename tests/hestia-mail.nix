@@ -119,10 +119,16 @@ let
           inherit (cfg.relay) host port username;
           authSecretFile = "/run/stalwart/secrets/mailRelayPassword";
         };
+    inherit (cfg) dnsServers;
   };
   # Its own plan, never folded into mainPlan - tools/mailPlan.nix's own comment on
   # mkWebmailPlan, and the module's comment on the call site, say why.
   webmailPlan = plan.mkWebmailPlan { inherit webmailApp; };
+  # Slice F1: makes the main plan's own writes take live effect. A constant
+  # (mkReloadPlan takes no arguments, unlike every other plan above), so
+  # there is nothing for a host's own config to vary - the checks below are
+  # about its *shape* against the other plans, not a value this module chose.
+  reloadPlan = plan.mkReloadPlan;
   bootstrapPlan = plan.mkBootstrapPlan {
     hostName = cfg.hostName;
     domain = cfg.domain;
@@ -145,6 +151,7 @@ let
   routeOp = opOfType "MtaRoute";
   tlsStrategyOp = opOfType "MtaTlsStrategy";
   outboundOp = opOfType "MtaOutboundStrategy";
+  dnsOp = opOfType "DnsResolver";
   appOp = lib.findFirst (op: op.object == "Application") null webmailPlan;
   actionOp = lib.findFirst (op: op.object == "Action") null webmailPlan;
 
@@ -213,10 +220,29 @@ let
       inherit (relayedCfg.relay) host port username;
       authSecretFile = "/run/stalwart/secrets/mailRelayPassword";
     };
+    inherit (relayedCfg) dnsServers;
   };
   relayedRouteOp = lib.findFirst (op: op.object == "MtaRoute") null relayedPlan;
   relayedOutboundOp = lib.findFirst (op: op.object == "MtaOutboundStrategy") null relayedPlan;
   relayedTlsOp = lib.findFirst (op: op.object == "MtaTlsStrategy") null relayedPlan;
+
+  # Slice F1: a host that keeps dnsServers at its default ([ ], the system
+  # resolver - what every VM test uses, hestia no longer does). Needed so this
+  # file still proves the op is absent in that case, now that hestia's own
+  # real configuration always has it present (see dnsOp/mainPlan above).
+  noDnsCfg = (extend [ { hosting.mail.dnsServers = lib.mkForce [ ]; } ]).hosting.mail;
+  noDnsPlan = plan.mkMainPlan {
+    domain = noDnsCfg.domain;
+    accounts = planAccounts;
+    inherit smtpPort submissionPort imapsPort;
+    httpBind = "127.0.0.1:${toString httpPort}";
+    certFile = "/var/lib/stalwart/tls/cert.pem";
+    keyFile = "/var/lib/stalwart/tls/key.pem";
+    dkimSelector = noDnsCfg.dkim.selector;
+    dkimKeyFile = "/var/lib/stalwart/dkim/${noDnsCfg.dkim.selector}.key";
+    relay = null;
+    inherit (noDnsCfg) dnsServers;
+  };
 
   # A host with no relay but the owner has had the outbound port 25 limit
   # lifted: the warning has to disappear and nothing else may change. Kept
@@ -324,6 +350,17 @@ assert (lib.head (lib.attrValues appOp.value)).urlPrefix == { "/webmail" = true;
 assert actionOp."@type" == "create";
 assert (lib.head (lib.attrValues actionOp.value))."@type" == "UpdateApps";
 assert webmailAppOf noWebmail.hosting.mail == null;
+
+# the reload plan (slice F1): exactly one op, the same operation discipline
+# (a `create` of an `Action`) as the webmail plan's own UpdateApps op above -
+# but a distinct action, never the same one
+assert lib.length reloadPlan == 1;
+assert (lib.head reloadPlan).object == actionOp.object;
+assert (lib.head reloadPlan)."@type" == actionOp."@type";
+assert (lib.head (lib.attrValues (lib.head reloadPlan).value))."@type" == "ReloadSettings";
+assert
+  (lib.head (lib.attrValues (lib.head reloadPlan).value))."@type"
+  != (lib.head (lib.attrValues actionOp.value))."@type";
 
 # secrets: every credential the unit loads is an opnix item of the Homelab
 # vault, root-owned, mode 0400, and readable only by this unit; no credential
@@ -473,6 +510,17 @@ assert !(lib.any (w: lib.hasInfix "hosting.mail.relay" w) relayed.warnings);
 assert opOfType "MtaRoute" == null;
 assert opOfType "MtaTlsStrategy" == null;
 assert opOfType "MtaOutboundStrategy" == null;
+
+# the DNS resolver (slice F1): hestia's own configuration sets it (not the
+# default), the op exists exactly when the option is non-empty, and its
+# server count tracks the option's length rather than a literal
+assert cfg.dnsServers != [ ];
+assert dnsOp != null;
+assert dnsOp."@type" == "update";
+assert dnsOp.value."@type" == "Custom";
+assert lib.length (lib.attrNames dnsOp.value.servers) == lib.length cfg.dnsServers;
+assert lib.all (s: s.protocol == "udp" && s.port == 53) (lib.attrValues dnsOp.value.servers);
+assert lib.findFirst (op: op.object == "DnsResolver") null noDnsPlan == null;
 
 # the bootstrap plan: PostgreSQL over the unix socket (peer auth - no
 # password field at all), the Internal directory, and the pool limit held

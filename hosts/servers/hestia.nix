@@ -57,6 +57,14 @@
       outbound25Open = true;
       domain = "vanwaaijproductions.com";
       hostName = "mail.vanwaaijproductions.com";
+      # The system resolver's path is broken on this host (found live,
+      # 2026-12-07: every outbound/inbound DNS lookup took exactly 15s, MX
+      # lookups failed outright, no mail could leave) - see docs/mail.md and
+      # the option's own description.
+      dnsServers = [
+        "1.1.1.1"
+        "9.9.9.9"
+      ];
       # Webmail (Q18, decided 2026-12-01/02): Bulwark Lite, served by Stalwart
       # itself at https://mail.vanwaaijproductions.com/webmail - docs/mail.md.
       webmail = "bulwark";

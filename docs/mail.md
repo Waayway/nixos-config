@@ -68,7 +68,8 @@ There is no `services.stalwart` any more (it only ever rendered a TOML file; 1.x
 ```
 ExecStartPre  = the prepare script: secrets, the DKIM key, the two rendered plan files
 ExecStart     = stalwart --config=/var/lib/stalwart/config.json      (Type=notify)
-ExecStartPost = the apply script: two `stalwart-cli apply` calls
+ExecStartPost = the apply script: bootstrap, the main plan, a reload, and (with a
+                webmail configured) the webmail plan - four `stalwart-cli apply` calls
 ```
 
 `Type=notify`, not `simple`: the binary calls `sd_notify(READY=1)` once it is actually
@@ -136,6 +137,23 @@ header, "Not done in this slice"), not expected noise. A unit that is still
 `activating`/`auto-restart` or that reaches `failed` outright (not just the two expected
 transient failures) after more than a few seconds means something is actually wrong -
 read the lines above the last restart, not just the last one.
+
+### Why the unit reloads after every apply
+
+`stalwart-cli apply` only writes registry objects to the database; it does not rebuild
+the running process's in-memory `Core` (the session/MTA/listener settings Stalwart
+actually consults while serving). Only an explicit reload does that. Found live on
+hestia (2026-12-07): a rebuild had already changed `MtaStageRcpt.allowRelaying` in the
+database, and the apply step logged success, but the *running* Stalwart kept answering
+"Relay not allowed" for a signed-in account - because this unit starts the process
+first (it loads whatever `Core` the database held at that moment) and only then applies
+the plan; the running process stays one version behind until something restarts it.
+The fresh-install path never showed this, because it already restarts anyway (attempt
+2 above, the `NetworkListener` cleanup). So the apply script now runs a one-op
+`Action.ReloadSettings` plan (its own `stalwart-cli apply` call, `apply-reload.json`)
+after the main plan on **every** start, idempotent and cheap; a failure there is only
+logged, never fatal - the old `Core` staying in place is better than crash-looping mail
+delivery over a reload that cannot apply.
 
 ## The plan, and how to read it back
 
@@ -690,6 +708,8 @@ restart keeps the mailbox and the listeners.
 | `stalwart-tls.service` in `systemctl --failed` | `jq` failed on a corrupt or missing `acme.json` | `journalctl -u stalwart-tls`; Stalwart keeps serving whatever certificate it already had |
 | `Resource error` / `Configuration build error` on *every* start, not just the two deliberate ones | The web admin UI fetch or the DNS resolver cannot reach the internet | Not expected on hestia (it has both); if it happens, check hestia's own internet/DNS first, not this module |
 | `stalwart-cli: error: error sending request` | The HTTP listener is not answering yet (right after a start), or the wrong `--url` | Wait a few seconds; confirm `ss -ltnp \| grep 8080` is loopback-only and reachable from where you are running the command |
+| A changed rule is in the database but not in effect (e.g. relay/recipient policy) | The running process loads settings at start; the unit reloads after apply, but only for the plan it just applied | `systemctl restart stalwart` is the manual equivalent - see "Why the unit reloads after every apply" |
+| Every outbound/inbound lookup takes exactly 15s; journal shows `MX record lookup failed`, `Error fetching MTA-STS policy` | The system resolver path is broken (found live on hestia, 2026-12-07: systemd-resolved's stub racing a flapping Tailscale DNS) | Set `hosting.mail.dnsServers` (e.g. `[ "1.1.1.1" "9.9.9.9" ]`); expect a harmless "DNSSEC unavailable, DANE disabled" warning afterwards (`DnsResolver.Custom` does not speak DNSSEC) |
 
 ## Deliberately missing
 

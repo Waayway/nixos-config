@@ -867,6 +867,56 @@ in
           bad = [line for line in added if not any(marker in line for marker in KNOWN_MARKERS)]
           assert not bad, f"unexpected new error-level entries after two restarts: {bad}"
 
+      with subtest(
+          "a plan change takes effect in the RUNNING process after a restart, not just the database (slice F1)"
+      ):
+          # Reproduces hestia's incident directly (found live, 2026-12-07; PR
+          # #22, module header point 4): write a registry value straight to
+          # the database, with no reload - the same "config.json says X, the
+          # running process still does Y" gap that let a stale
+          # MtaStageRcpt.allowRelaying survive a rebuild that had already
+          # fixed it. A plain `constExpr "false"`, the same shape
+          # tools/mailPlan.nix's own `constExpr` helper renders - this is a
+          # hand-written plan, not a call into that module.
+          bad_relay_plan = (
+              json.dumps(
+                  {
+                      "@type": "update",
+                      "object": "MtaStageRcpt",
+                      "value": {"allowRelaying": {"match": {}, "else": "false"}},
+                  }
+              )
+              + "\n"
+          )
+          encoded = base64.b64encode(bad_relay_plan.encode()).decode()
+          machine.succeed(f"echo {encoded} | base64 -d > /tmp/bad-relay-plan.ndjson")
+          machine.succeed(f"{CLI} apply --file /tmp/bad-relay-plan.ndjson")
+
+          # The restart the fresh process needs to ever see the bad value at
+          # all (ExecStart loads Core from whatever the database holds the
+          # moment the process starts) - and, with slice F1's fix, also the
+          # one call that then corrects it again before this subtest's own
+          # assertions run: ExecStartPost re-applies the module's own correct
+          # main plan on every start (unchanged) and now reloads Core
+          # afterwards too, so the fresh process ends this restart already
+          # serving the right value, not next start's.
+          machine.succeed("systemctl restart stalwart")
+          machine.wait_for_unit("stalwart.service")
+          wait_until_ready()
+          assert machine.succeed("systemctl is-active stalwart").strip() == "active"
+
+          fixed = probe(
+              f"auth-rcpt --login odoo --password '{PW['odoo']}'"
+              f" --sender odoo@{DOMAIN} --rcpt someone@example.net"
+          )
+          assert fixed.get("rcpt_code") == 250, fixed
+
+          # No regression on the half the incident's own fix (PR #22) had to
+          # keep closed: still no open relay for a signed-out session.
+          unauth = probe("rcpt --sender outsider@example.org --rcpt someone@example.net")
+          assert unauth.get("mail_code") == 250, unauth
+          assert 500 <= unauth.get("rcpt_code", 0) < 600, unauth
+
       with subtest("the submission policy on 587 and the open relay on 25"):
           # 0.15.5's `session.auth.mechanisms` had two branches - PLAIN/LOGIN
           # only under `local_port != 25 && is_tls`, the two OAuth mechanisms

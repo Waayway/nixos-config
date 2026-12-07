@@ -133,6 +133,7 @@ in
       dkimSelector,
       dkimKeyFile,
       relay,
+      dnsServers,
     }:
     let
       sendAsAny = map (a: a.login) (lib.filter (a: a.sendAsAnyLocalAddress) accounts);
@@ -461,6 +462,33 @@ in
           tls = constExpr "'relay'";
         };
       }
+    ]
+    ++ lib.optionals (dnsServers != [ ]) [
+      {
+        # Stalwart's own default (the schema's `DnsResolver.Default` variant)
+        # queries the system resolver, which on hestia is systemd-resolved's
+        # stub (127.0.0.53, search domain from the Tailscale netmap) racing
+        # a flapping Tailscale DNS (100.100.100.100) - live, every outbound
+        # lookup (MX, MTA-STS, TLS-RPT) and inbound SPF/DMARC lookup took
+        # exactly 15s and the MX lookup failed outright, so no mail could
+        # leave. The owner applied this by hand on hestia (2026-12-07,
+        # stalwart-cli 2.0.0 against 1.2.0) - this is that exact shape, now
+        # owned by the module. `port` is always 53 here: nothing in
+        # `hosting.mail.dnsServers` (a bare list of IPs) can express a
+        # different one, and nothing has needed one yet.
+        "@type" = "update";
+        object = "DnsResolver";
+        value = {
+          "@type" = "Custom";
+          servers = listOf (
+            map (addr: {
+              protocol = "udp";
+              address = addr;
+              port = 53;
+            }) dnsServers
+          );
+        };
+      }
     ];
 
   # Plan 3 (optional, slice E3b): the webmail `Application` + `Action/UpdateApps`.
@@ -518,4 +546,31 @@ in
         };
       }
     ];
+
+  # Plan 4 (slice F1): makes the just-applied main plan take live effect.
+  # `stalwart-cli apply` only writes registry objects; the running process's
+  # `Core` (session/MTA/listener settings it reads, including
+  # MtaStageRcpt.allowRelaying) is rebuilt only by an explicit reload
+  # (crates/common/src/cache/reload.rs: `reload_registry` -> `Core::parse` ->
+  # `self.inner.shared_core.store(core.into())`) - confirmed from the 1.2.0
+  # source, not guessed: `Action::ReloadSettings` is a tuple variant of
+  # `ReloadSettingsResult { warnings: Map<String> }`, itself `#[serde(default)]`,
+  # so a bare `{"@type":"ReloadSettings"}` with no body is a complete, valid
+  # `create` (crates/registry/src/schema/structs.rs,
+  # crates/jmap/src/registry/mapping/action.rs's `action_set`). Idempotent and
+  # cheap (mail.nix's own comment on the call site says why it always runs,
+  # not just when the module suspects a change) - unlike `Action::UpdateApps`
+  # above, this never touches the network, so it carries none of that op's
+  # failure modes.
+  mkReloadPlan = [
+    {
+      "@type" = "create";
+      object = "Action";
+      value = {
+        "act-reload" = {
+          "@type" = "ReloadSettings";
+        };
+      };
+    }
+  ];
 }
