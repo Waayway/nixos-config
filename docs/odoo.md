@@ -167,6 +167,70 @@ Kanidm itself has its own break-glass (`recover-account` on the identity host,
   exactly that version, with the reasoning at the place. A nixpkgs bump breaks the
   evaluation on purpose, so the decision gets taken again.
 
+## Oteny community modules
+
+Six modules from `https://github.com/otenycom/otenydoo` (public, branch `main`), a
+third repository pinned the same way as the OCA ones, in
+`modules/server/hosting/odoo/oteny.nix`. The owner named these six out of the
+repository's dozen or so; the others (`oteny_bot`, `riverflow`, `oteny_article`,
+`oteny_cloud_filestore`, `oteny_knowledge_sync`, `oteny_backup_trigger`,
+`odoo_parallel_tests`) are not packaged. They are available in Odoo's addons path,
+not installed - install each from Apps once, same as the OCA addons above.
+
+| Module | What it does |
+|---|---|
+| `oteny_base` | A shared "Oteny" menu section under Settings › Technical; required by `oteny_oops`. |
+| `oteny_audit` | Audit trail: who changed which field, old and new value, on (by default) every model. |
+| `oteny_home` | A home screen at `/odoo/home` with every app as an icon, for Odoo Community. |
+| `oteny_oops` | The Oops Log: every web-client error dialog saved for a Settings administrator. |
+| `oteny_shortcut` | Saved filters ("Favorites") as quick-access buttons on list, kanban and form views. |
+| `oteny_color_scheme` | A Theme preference (System/Light/Dark) per user, with a dark colour set. |
+
+`oteny_article` (a tree of HTML articles, replacing Enterprise Knowledge) was not
+packaged - the owner named it only as something to look at later, not to install now.
+
+**Licence:** the repository has no `LICENSE` file at the pinned commit; every one of
+the six manifests declares `"license": "LGPL-3"`. Treat that declaration, not a
+repository-wide licence grant, as what covers these six modules.
+
+**Updating the pin:** `modules/server/hosting/odoo/oteny.nix` has one `rev` for the
+whole repository (one `fetchFromGitHub`, six single-module derivations cut from it).
+To move it: change `rev`, set `hash` to `lib.fakeHash` (or anything wrong), run `nix
+build` and copy the hash Nix reports back, matching what the `hash` field in
+`modules/server/hosting/odoo/addons.nix` already does for the OCA pins. The VM test
+(`tests/hestia-odoo-vm.nix`, subtest "the six Oteny modules install...") installs all
+six into a throwaway database on every run, so a module renamed or removed upstream
+fails the build rather than silently dropping out of `addons_path`.
+
+### Security read (2026-12-07, commit `4511937`)
+
+Read for an admin who will install these from Apps on an internet-facing instance;
+full detail belongs to whoever reviews a future module bump, not repeated here.
+
+- **No anonymous write path in any of the six.** `oteny_home`, `oteny_shortcut`,
+  `oteny_base` and `oteny_audit` have no HTTP controller at all. `oteny_oops`'s one
+  route (`/oteny_oops/log`) requires `auth="user"` and further rejects portal/public
+  accounts in the handler, so only a signed-in internal user can log a fault.
+  `oteny_color_scheme` overrides the stock `/web`, `/odoo` home-page route (already
+  `auth="none"` in Odoo itself) only to set a response cookie after calling the
+  original handler - it writes nothing.
+- No raw SQL built from a variable (every `cr.execute`/`SQL(...)` call in `oteny_audit`
+  uses placeholders or `SQL.identifier()` on registry-derived names, never a request
+  value), no `eval`/`exec` of anything web-controlled (`oteny_shortcut`'s
+  `safe_eval.test_python_expr` only validates syntax, the expression itself runs in
+  the browser, never on the server), no outbound network call anywhere in the six.
+- `oteny_audit` stores real field **values** (old and new, plus a delete-time snapshot
+  of every field), not just metadata - it is, by default, an **opt-out** audit of
+  nearly every model in the database (a short deny-list of mail/bus/ui models, or a
+  module's own `_oteny_audit_ignore`), with credential-shaped field names redacted but
+  ordinary business data (names, addresses, amounts, ...) kept in the clear. Every
+  internal user can read the whole log (`base.group_user`, no record rule narrows it),
+  which the module's own comments call out as a known trade-off. A daily cron
+  (`cleanup_old_audit_logs`) deletes rows past `oteny_audit.retention_days` (default
+  **180 days**); the module's own history documents multi-GB tables from this pattern
+  on busy databases - one user's invoicing load should stay small, but the retention
+  parameter and table size are worth a look after this runs for real.
+
 ## Not here yet
 
 Mail (Stalwart, the `ir.mail_server` and fetchmail wiring), Peppol and the backup of
