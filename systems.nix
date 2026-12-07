@@ -15,6 +15,7 @@ let
     (final: _prev: {
       acpx = final.callPackage ./pkgs/acpx/package.nix { };
       agy = final.callPackage ./pkgs/agy/package.nix { };
+      speech-cpp = final.callPackage ./pkgs/speech-cpp/package.nix { };
       kokoro-tts-server = final.callPackage ./pkgs/kokoro-tts/package.nix { };
     })
   ];
