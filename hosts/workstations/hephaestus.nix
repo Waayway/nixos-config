@@ -36,6 +36,9 @@
     programs.games.simracing.enable = true;
     # Started with the Hyprland session (modules/workstation/desktop/hyprland/autostart.nix):
     # Steam in the tray, and High Tide (TIDAL) on the music workspace.
+    # Haru-4B on the 9070 XT, started by hand with `haru` or the launcher entry
+    # (modules/workstation/apps/haru.nix); nothing runs until then.
+    workstation.haru.enable = true;
     workstation.autostart = [
       "steam -silent"
       "high-tide"
