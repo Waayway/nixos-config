@@ -277,6 +277,20 @@ let
         return out
 
 
+    def cmd_auth_rcpt(args):
+        """A signed-in account on 587: does it get to name a recipient at another domain?"""
+        conn = submission(args)
+        out = {"auth": conn.login(args.login, args.password)[0]}
+        mail_code, mail_reply = conn.docmd("MAIL", "FROM:<%s>" % args.sender)
+        rcpt_code, rcpt_reply = conn.docmd("RCPT", "TO:<%s>" % args.rcpt)
+        out["mail_code"] = mail_code
+        out["rcpt_code"] = rcpt_code
+        out["rcpt_reply"] = text(rcpt_reply)
+        conn.docmd("RSET")
+        conn.close()
+        return out
+
+
     def cmd_rcpt(args):
         """An unauthenticated session on 25: which recipients it accepts."""
         conn = smtplib.SMTP(HOST, SMTP_PORT, local_hostname=EHLO_NAME, timeout=60)
@@ -339,6 +353,7 @@ let
         add("auth-mechanisms", cmd_auth_mechanisms, "--login", "--password")
         add("bad-password", cmd_bad_password, "--login", "--password")
         add("mail-from", cmd_mail_from, "--login", "--password", "--sender")
+        add("auth-rcpt", cmd_auth_rcpt, "--login", "--password", "--sender", "--rcpt")
         add("rcpt", cmd_rcpt, "--sender", "--rcpt")
         add("send-25", cmd_send_25, "--sender", "--rcpt", "--subject")
         cert = add("server-cert", cmd_server_cert)
@@ -883,6 +898,18 @@ in
           relay = probe("rcpt --sender outsider@example.org --rcpt someone@example.net")
           assert relay.get("mail_code") == 250, relay
           assert 500 <= relay.get("rcpt_code", 0) < 600, relay
+          # ... but a signed-in account may name a recipient at another domain
+          # (RCPT only, no DATA: nothing is queued for a delivery this VM cannot
+          # make). A constant `allowRelaying = false` refused exactly this on
+          # hestia's first real use (a webmail reply and every Odoo mail to a
+          # customer), and nothing here caught it because every submission above
+          # went to a local mailbox.
+          for login in ("odoo", "catchall"):
+              out = probe(
+                  f"auth-rcpt --login {login} --password '{PW[login]}'"
+                  f" --sender {login}@{DOMAIN} --rcpt someone@example.net"
+              )
+              assert out.get("rcpt_code") == 250, (login, out)
 
       with subtest(
           "no domain-wide catch-all; the exact address and sub-addressing still deliver"

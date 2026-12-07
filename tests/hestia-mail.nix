@@ -387,7 +387,12 @@ assert lib.any (c: lib.hasInfix "authenticated_as == 'odoo'" (c."if" or "")) (
 );
 assert authOp.value.mustMatchSender."else" == "true";
 assert authOp.value.require."else" == "local_port != ${toString smtpPort}";
+# relaying: only a signed-in session may send to another domain (no open relay on 25),
+# and a constant false would also refuse every authenticated mail to a customer
 assert rcptOp.value.allowRelaying."else" == "false";
+assert lib.any (c: c."if" == "!is_empty(authenticated_as)" && c."then" == "true") (
+  lib.attrValues rcptOp.value.allowRelaying.match
+);
 
 # no domain-wide catch-all (owner decision Q19): the field is simply absent,
 # not set to null
