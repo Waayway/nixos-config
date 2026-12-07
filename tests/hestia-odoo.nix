@@ -1,15 +1,17 @@
-# Evaluation check of the Odoo module (modules/server/hosting/odoo.nix and
-# odoo/addons.nix) on hestia, which enables it, and of a server that does not
-# (iris): the asserts are relationships between the things the module wires
-# together, not a second copy of the values, so a changed port or database name
-# still has to be consistent.
+# Evaluation check of the Odoo module (modules/server/hosting/odoo.nix,
+# odoo/addons.nix and odoo/oteny.nix) on hestia, which enables it, and of a
+# server that does not (iris): the asserts are relationships between the
+# things the module wires together, not a second copy of the values, so a
+# changed port or database name still has to be consistent.
 #
 # What it proves: the Traefik site points at the addresses and ports Odoo binds, the
 # websocket goes to the gevent worker, the denied paths do not swallow the probe
 # path, the Kanidm client's callback is on the public host, the admin password is
 # nowhere in the generated configuration (only in the credential the wrapper reads),
 # the addons Odoo is given are the ones in `addons_path` and unquoted (nixpkgs'
-# module quotes them, which Odoo 19 silently skips), the database filter matches the
+# module quotes them, which Odoo 19 silently skips), the six Oteny community
+# modules are exactly the ones named in the plan, each at the same pinned commit
+# and each manifest's version for Odoo 19, the database filter matches the
 # one database and nothing else, PostgreSQL can serve every connection Odoo may open
 # and is the one the OOM killer spares, and dropping the public ingress out from
 # under Odoo fails the evaluation. On iris: no units, no ports, no secrets.
@@ -96,11 +98,27 @@ assert lib.all (s: hestia.systemd.services ? ${s}) secrets.secrets.odooAdminPass
 
 # the addons Odoo is given are the ones it will look for, unquoted (nixpkgs'
 # module shell-quotes them, and Odoo 19 then skips every entry with a warning)
-assert odoo.addons == cfg.ocaAddons ++ cfg.addons;
+assert odoo.addons == cfg.ocaAddons ++ cfg.otenyAddons ++ cfg.addons;
 assert lib.splitString "," opt.addons_path == map (p: "${p}") odoo.addons;
 assert !(lib.hasInfix "'" opt.addons_path);
 # each pinned repository contributes at least one module directory
 assert lib.all (p: p.modules != [ ]) cfg.ocaAddons;
+
+# the six Oteny community modules are the ones in the addons path, one
+# derivation each, and nothing from the rest of that repository rode along
+assert lib.length cfg.otenyAddons == 6;
+assert
+  (lib.sort lib.lessThan (map (p: p.moduleName) cfg.otenyAddons)) == (lib.sort lib.lessThan [
+    "oteny_base"
+    "oteny_audit"
+    "oteny_home"
+    "oteny_oops"
+    "oteny_shortcut"
+    "oteny_color_scheme"
+  ]);
+assert lib.all (p: lib.hasPrefix "19.0" p.version) cfg.otenyAddons;
+# every Oteny module is pinned to the same commit of the same repository
+assert lib.all (p: p.src == (lib.head cfg.otenyAddons).src) cfg.otenyAddons;
 # auth_oidc imports python-jose, so the package has to carry it
 assert lib.any (d: lib.hasInfix "python-jose" d.name) cfg.package.dependencies;
 # account_peppol declares phonenumbers as an external dependency; a migrated Odoo Online
