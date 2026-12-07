@@ -103,6 +103,9 @@ assert !(lib.hasInfix "'" opt.addons_path);
 assert lib.all (p: p.modules != [ ]) cfg.ocaAddons;
 # auth_oidc imports python-jose, so the package has to carry it
 assert lib.any (d: lib.hasInfix "python-jose" d.name) cfg.package.dependencies;
+# account_peppol declares phonenumbers as an external dependency; a migrated Odoo Online
+# database has that module installed, and `odoo -u base` fails without it
+assert lib.any (d: lib.hasInfix "phonenumbers" d.name) cfg.package.dependencies;
 # and PyPDF2, which odoo19 imports, is permitted on this host and nowhere else
 assert lib.any (p: lib.hasInfix "pypdf2" p) hestia.nixpkgs.config.permittedInsecurePackages;
 assert
