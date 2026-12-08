@@ -1,310 +1,329 @@
-# Plan v2: olympus, a private deployed repo that uses nixos-config
+# Plan v3: three repos, olympus-lib, olympus-workstations, olympus-servers
 
-Status: DRAFT v2. Nothing is built. Written 2026-12-08.
+Status: DRAFT v3. Nothing is built. Written 2026-12-08.
 
-Changed since v1 (v1 is in the git history of this branch): the direction is turned
-around. v1 made nixos-config depend on olympus. v2 makes olympus depend on nixos-config,
-and Lodestar manages more than one repo. Q1 to Q3 are unchanged; Q4 to Q7 are new.
+Changed since v2 (v1 and v2 are in the git history of this branch): the owner wants
+**three repos**, not two: a lib with the defaults, one for workstations, one for servers.
+"olympus" is the name of the whole style. Five questions (Q8 to Q12) were asked in chat
+and **not answered yet**; this plan applies my recommended answer to each and says so.
+Questions Q1, Q2, Q4 and Q5 of earlier versions are moot or smaller now (section 12).
 
 ## 1. Summary
 
-This repo is public. It shows the layout of the homelab and of the two Hetzner servers
-that carry client and business services: hestia (mail, Odoo) and themis (client sites,
-Orakel first). None of it is a secret. A pattern scan of the git history found no
-credential. But it is a map, and the hosting side touches clients.
+Today one repo holds everything. Because of that, every host sits in one flake with
+every input: a server carries nix-homebrew and the Companion modules in its lock, and
+a workstation imports the Hermes Agent module (`lib/mkSystem.nix` imports
+`inputs.hermes-agent` on every NixOS host, line 117). One repo also means one public map of the homelab and of the client hosts.
 
-Decision (owner, 2026-12-08): `vanWaaijProductions/olympus` is a **private repo that is
-deployed by itself**. It holds the hosting hosts, their docs, tests and scripts. It takes
-the parts it needs from nixos-config (the shell, the users, the monitoring agent, the
-Tailscale and opnix wiring) as a flake input. **Lodestar learns to manage several git
-repos**, so hestia and themis follow olympus and the rest follows nixos-config.
+The new shape:
 
-What this does not do: it does not remove anything from the git history. What was
-published stays published. It stops new detail from going out. Also note that part of
-the detail is public by nature: the public IP and the client domains are in DNS and in
-certificate logs.
+| Repo | Holds | Visibility (Q8) |
+|---|---|---|
+| `olympus-lib` | the builders, the shared helpers, the defaults every host gets | public |
+| `olympus-workstations` | atlas, apollo, hermes, hephaestus and the desktop modules | public |
+| `olympus-servers` | every server: homelab and hosting (hestia, themis) | private |
 
-## 2. Decisions already made
+Each of the two host repos takes `olympus-lib` as a flake input and adds only the
+inputs it needs. Lodestar manages all three repos.
 
-| Decision | Answer |
-|---|---|
-| Direction | olympus depends on nixos-config, not the other way round |
-| Name and place | `vanWaaijProductions/olympus`, private |
-| Lodestar | Supports several repos (a repo per host) |
+What this does not do: it does not remove anything from the git history of
+`nixos-config`. What was published stays published. It stops new detail from going out
+and it cuts the input sprawl. Some detail is public by nature anyway: the public IP and
+the client domains are in DNS and in certificate logs.
+
+## 2. Decisions
+
+Made by the owner:
+
+- Three repos: lib, workstations, servers.
+- "olympus" is the umbrella name of the style.
+- Lodestar manages several repos (since v2).
+
+Applied as my recommendation, because the questions timed out (section 12):
+visibility (Q8), the fate of `nixos-config` (Q9), owner and names (Q10), order (Q11),
+what "olympus" is (Q12).
 
 ## 3. How it works
 
 ```
-  nixos-config (public)            olympus (private)
-  ---------------------            -----------------
-  exports: mkSystem,               flake.nix
-           discoverHosts   <------   input nixos-config
-  modules/ (generic code)          hosts/servers/hestia.nix
-  hosts/  (homelab, laptops)       hosts/servers/themis.nix
-  tools/                           tests/  docs/  scripts/
+        olympus-lib (public)
+        builders, helpers, defaults
+        inputs: nixpkgs, home-manager, ...
+             ^                  ^
+             | input            | input
+  olympus-workstations     olympus-servers
+  (public)                 (private)
+  atlas apollo             router prod identity
+  hermes hephaestus        nixos-manager monitor
+  + nix-darwin,            iris cache hestia themis
+    nix-homebrew,          + hermes-agent,
+    companion-modules      deploy-rs, generators
 
-  Lodestar (on nixos-manager)
-    repo "nixos-config"  -> homelab hosts, laptops, Macs
-    repo "olympus"       -> hestia, themis
+  Lodestar (on nixos-manager, in olympus-servers)
+    manages all three repos
 ```
 
-- nixos-config adds two outputs: `mkSystem` and `discoverHosts`. The host files in
-  olympus keep exactly the format they have today.
-- olympus has a small `flake.nix`: it reads `./hosts` with `discoverHosts` and builds
-  every host with `mkSystem`. nixpkgs and every other input come from nixos-config, so
-  there is one pin.
-- `modules/system.nix` still imports every module on every host, so olympus gets the
-  same modules (shell, users, monitoring agent, Tailscale, opnix, Lodestar agent).
-- Only hestia and themis (and the builders that build them) have to read olympus. The
-  other ten NixOS hosts (two of them a laptop and a desktop) and the two Macs never touch
-  it.
+- `olympus-lib` exports the NixOS builder `mkSystem`, the user and home builders, the
+  host discovery, the helpers, and the **common modules** (boot, console, hardware,
+  locale, networking, nix, packages, shell, system, users, the Lodestar agent).
+- A host repo calls the builder with its own extra modules and extra inputs. The builder
+  takes them as arguments; it no longer imports `hermes-agent` or `nix-darwin` itself.
+- Each host repo keeps the rule "every module is always imported", inside its own tree.
+  The host files keep the format they have today.
+- Each host repo has its own `flake.lock`. `nixpkgs` and the shared inputs come from
+  `olympus-lib` through `follows`, so there is one pin.
 
-## 4. v1 against v2
+## 4. Which inputs go where
 
-| | v1: nixos-config takes olympus | v2: olympus takes nixos-config |
+Read from the code on 2026-12-08 (`grep` of `inputs.<name>` in `lib/`, `modules/` and
+`programs.nix`). The last column is my assumption for the cases the code does not settle.
+
+| Input | Used by | Goes to |
 |---|---|---|
-| Public repo evaluates alone | No | Yes |
-| Who needs the private token | Every server, laptop, Mac | hestia, themis, their builders |
-| Lodestar change | None | Several repos (large) |
-| Monitor, router, access checks | See all hosts | Cannot see olympus hosts (section 6) |
-| Rollout risk | One bad token breaks every host | A failure stays inside olympus |
-| A hosting change | Commit in olympus, then lock bump here | Commit in olympus, then lock bump there |
-| Public flake for others | Cannot be built | Can be built, shared parts are reusable |
+| nixpkgs, nixpkgs-unstable | every host (`upkgs`) | lib |
+| home-manager | the user builders, every host | lib |
+| nixos-hardware | `modules/common/hardware` | lib |
+| opnix | servers, and the Macs (the Lodestar agent key) | lib |
+| lodestar | the agent on every host, the server on one | lib |
+| nixvim | `modules/common/shell/neovim.nix` | lib |
+| nix-darwin, nix-homebrew | `mkDarwin`, the Macs | workstations |
+| nix-flatpak, companion-modules, rofi theme | `modules/workstation` | workstations |
+| hermes-agent | `modules/server/agent` (imported on every host today) | servers |
+| deploy-rs | `mkDeployNode` | servers |
+| nixos-generators | `programs.nix` (the Proxmox image) | servers |
 
-v2 costs more work (Lodestar, the aggregators) and gives a cleaner result.
+Size today: `modules/common` is small (about 575 lines), `modules/workstation` about
+3200, `modules/server` about 9500. So `olympus-lib` stays thin.
 
-## 5. What moves, what stays, what is cleaned
+## 5. What moves where
 
-**Moves to olympus** (fresh history; removed here in the same PR as the move):
+**olympus-lib:** `lib/` (the NixOS builder, `mkHome`, `mkUser`, `umport`,
+`importCurDir`, `discoverHosts`), the generic part of `tools/`, `modules/common/`,
+`modules/home.nix`, `docs/modules.md`, and the shared `AGENTS.md` rules.
 
-- `hosts/servers/hestia.nix`, `hosts/servers/themis.nix`
-- `docs/hestia-*.md`, `docs/orakel-hestia-temporary.md` and its folder, `docs/themis.md`,
-  `docs/mail.md`, `docs/odoo.md`
-- `docs/plans/2026-11-30-odoo-mail-peppol-design.md` and this plan. The hosting platform
-  design of 2026-11-10 was never committed here; it goes into olympus directly.
-- `tests/hestia-*.nix` (five files, two of them VM tests)
-- `scripts/check-hestia-mail-dns.sh`, `scripts/stalwart-dkim-record.sh`
+**olympus-workstations:** `hosts/workstations/`, `modules/workstation/`, `wallpapers/`,
+`mkDarwin`, the Mac-specific docs (`docs/gaming.md` and the like), its own `flake.nix`.
 
-**Stays here, cleaned** (the code is generic; examples and asserts are not):
+**olympus-servers:** `hosts/servers/`, `modules/server/`, `template/`, `mkDeployNode`,
+the server `tools/` (the aggregators: routes, access, monitoring targets, public sites,
+the mail plan), `tests/`, `scripts/`, `programs.nix` (packages and checks), and the docs
+of the servers, hestia and themis.
 
-- `modules/server/hosting/*` (mail, Odoo, Traefik, backup) stays public by default (Q4).
-  Its example domains become `example.org`.
-- `modules/server/monitoring/options.nix`: the example IP becomes a documentation IP.
-- `tests/monitoring.nix`, `tests/monitoring-targets-from.nix`, `tests/public-probes.nix`:
-  they name hestia and assert its addresses. They get stand-in hosts.
-- `docs/lodestar.md`, `docs/monitoring.md`, `AGENTS.md`: the hestia and themis lines say
-  "see olympus".
-- `modules/common/lodestar/agent.nix` has the repo URL fixed in the code. It becomes an
-  option, so a host can say which repo it follows.
+**Left behind:** `nixos-config` (Q9). Its README points to the new repos.
 
-## 6. New problem: the aggregators
+## 6. What gets easier, what gets harder
 
-Four parts of this repo read **every host's configuration at build time**, through
-`inputs.self.nixosConfigurations`:
+| | One repo (today) | Three repos |
+|---|---|---|
+| Inputs on a server | All of them | Only what servers use |
+| Public map | Homelab and hosting | Only the lib and workstations |
+| Aggregators (router, monitor, Kanidm, host list) | Read every host | Read every server; no change |
+| A change to a shared default | One commit | Commit in lib, then `nix flake update olympus-lib` in each consumer |
+| Evaluation time of a host | The whole flake | Smaller flakes, faster |
+| Lodestar | One repo | Three repos (large change) |
 
-- the router (the front-door routes of every host: `tools.routesFrom`),
-- the monitor (scrape targets, public-site probes, log budgets, Grafana tenants),
-- Kanidm (which hosts may use which app: `tools.accessFrom`),
-- the Lodestar server (the host list: `lodestar.lib.hostsFrom`).
-
-After the move they cannot see hestia and themis, because those hosts are in another
-repo. A repo cannot import the repo that imports it. The result without a fix: the
-monitor stops watching hestia's mail, Odoo and the client sites; Lodestar does not list
-them.
-
-Options for the monitor and the router:
-
-- **D1 (recommended): a short static list in nixos-config.** Each external host has a
-  name, a Tailscale IP, the exporter ports, and the public URLs to probe. It leaks the
-  Tailscale IP and the public site names, nothing else. Two places to edit when a host
-  changes.
-- **D2: discovery by Lodestar.** Lodestar evaluates each repo's data at runtime and
-  serves it (for example as a Prometheus HTTP service-discovery list). No static list,
-  but more work, and it only comes after the Lodestar change.
-- **D3: the monitor moves into olympus.** olympus can see both repos. But the monitor
-  watches the homelab too, and a private repo would then hold the homelab's monitoring.
-
-For the Lodestar server: see section 7.
+The earlier "aggregator problem" mostly goes away: the router, the monitor, Kanidm and
+the Lodestar server all live with the servers, so they still see every server. What is
+left is that the Lodestar server must also know the four workstations (section 7).
 
 ## 7. Lodestar with several repos
 
 What exists today (read in `~/workspace/repos/lodestar`, 2026-12-08):
 
-- The server config has one `repo_url` and one `push_url`, one git mirror in the shared
-  state, and one promote pair (`unstable` to `stable`).
+- One `repo_url`, one `push_url`, one git mirror in the shared state, one promote pair
+  (`unstable` to `stable`).
 - A channel is a branch name. The build gate builds every Linux host of a channel at the
   channel's head; the head comes from the one mirror.
-- The host list is a static file made at build time by `lodestar.lib.hostsFrom` over this
+- The host list is a file made at build time by `lodestar.lib.hostsFrom` over one
   flake's configurations.
-- The agent already has its own `repoUrl` and `channel` per host. So an agent can follow
-  any repo today; the server cannot yet.
+- The agent already has its own `repoUrl` and `channel` per host.
 
-What has to change (the design is for a planner to settle, not for this list):
+What has to change (a planner settles the design):
 
-- Server config: a set of repos (URL, push URL, promote pair, deploy key) instead of one.
-- The mirror, the poller's fetch, the channel heads and the build gate: keyed by
-  repo and channel, not by channel only.
-- A host belongs to one repo. Host names stay unique across repos (the existing check
-  already refuses the same name twice).
-- API, CLI and dashboard: show the repo; promote per repo.
-- The host list: entries carry a repo. Source of the list: a static entry per external
-  host (matches D1), or the server evaluates each repo's `lodestar` output at runtime
-  (matches D2, and removes the build-time cycle for good).
-- Private repos: the mirror and the builder fetch with the read-only token (they run on
-  servers that have it). The agent on hestia and themis fetches as the host's user: the
-  token file is `root:wheel` mode 0440, so check that the host user is in `wheel`.
-- A server with one repo in its config must behave exactly as today. That is the gate
-  for existing hosts.
+- Server config: a set of repos (URL, push URL, promote pair, deploy key).
+- The mirror, the fetch, the channel heads and the build gate: keyed by repo and channel.
+- A host belongs to one repo; names stay unique across repos.
+- API, CLI and dashboard show the repo; promote per repo.
+- The host list: the servers come from `olympus-servers` as today. The workstations
+  come from either a static entry per host (four names) or a runtime read of the
+  workstation repo's output. The runtime read is cleaner and removes the build-time
+  link between repos (Q5).
+- Private repo (servers): the mirror and the builders fetch with the read-only token. On
+  every server the agent fetches as the host user; the token file is `root:wheel` mode
+  0440, so the host user must be in `wheel` (to check).
+- A server with one repo in its config must behave exactly as today.
 
-Effort: a read-only planner session first. Then roughly 3 to 5 days of worker time in
-the lodestar repo (a guess until the planner has read the 22 uses of the mirror
-and the 38 files that mention a channel). Lodestar is deployed through its own PRs and a rebuild of nixos-manager
-(`lodestar-deployment-review`).
+Effort: a read-only planner first, then roughly 3 to 5 days of worker time (a guess until
+the planner has read the 22 uses of the mirror and the 38 files that mention a channel).
+Lodestar is deployed through its own PRs and a rebuild of nixos-manager.
 
 ## 8. What was checked
 
-Verified (two throwaway spikes, 2026-12-08):
+Verified (throwaway spikes, 2026-12-08):
 
-- nixos-config exports `mkSystem` and `discoverHosts` (4 added lines). A separate flake
-  with the two host files and an input on that nixos-config builds `hestia` and
-  `themis`. They evaluated to the same result as in the untouched tree: a hash of host
-  name, `fileSystems`, open ports, systemd services and units, Tailscale flags,
-  `hosting.*` option names, Lodestar agent enable and repo URL, and the list of opnix
-  secrets was equal for both hosts.
-- The read of the code in sections 6 and 7 (`grep` of `inputs.self.nixosConfigurations`;
-  the Lodestar server config and state).
+- `mkSystem` and `discoverHosts` can be exported by one flake and used by another flake
+  that holds only host files. hestia and themis then evaluated to the same result as in
+  the untouched tree (hash of host name, `fileSystems`, ports, systemd services and
+  units, Tailscale flags, `hosting.*` option names, Lodestar agent settings, opnix
+  secrets). This is the mechanism of the lib.
+- The input usage table in section 4, and the four aggregators and their files.
 
 Not verified:
 
-- A build of the olympus toplevels (only evaluation).
-- A real `git+ssh` fetch of a private GitHub repo through the token helper (the spikes
-  used local `git+file` inputs).
-- The Macs and the workstations: not touched by v2, but their evaluation must still
-  work after the exports are added.
-- That the `github-readonly` token can be widened to olympus (it may belong to the
-  personal account, not the org).
-- That the host user on hestia and themis can read the token file.
+- A split into three flakes with trimmed inputs. The spikes had two flakes and the same
+  inputs. Whether `follows` keeps every consumer on one nixpkgs, and whether the
+  builders can take extra modules as arguments without touching host evaluation, is the
+  first job of phase 3.
+- A build of any toplevel from the split trees (only evaluation).
+- A real `git+ssh` fetch of a private GitHub repo through the token helper.
+- That the `github-readonly` token can be widened to a new repo; that the host user on
+  each server can read the token file.
+- The Macs and the Linux workstations after the split (they are not touched by the
+  spikes).
 
 ## 9. Phases
 
 **Phase 0: not part of the split.**
 
 - PR #29 (themis) is merged and promoted, and themis is reinstalled from nixos-config.
-  The split does not block it. themis moves to olympus later (phase 6).
+  The split does not block it. themis moves with the servers.
 - Exit test: themis is online in `lodestar status`.
 
 **Phase 1: the Lodestar plan.**
 
-- A read-only planner reads the lodestar repo and writes the design of section 7:
-  config shape, data model, migration, API, tests, the order of the PRs.
-- Owner answers Q4 to Q7 first.
-- Exit test: a plan the owner has read, with the old single-repo behaviour pinned as a
+- A read-only planner writes the design of section 7: config shape, data model,
+  migration, API, tests, the order of the PRs. The owner answers Q5 and Q6 first.
+- Exit test: a plan the owner has read, with today's single-repo behaviour pinned as a
   test.
 
 **Phase 2: Lodestar builds it.**
 
-- Estimate: 3 to 5 days of worker time, in small PRs in the lodestar repo. The owner
-  reviews each. Rust: tests first, clippy clean.
-- Exit tests: the existing test suite and the VM test pass unchanged; a new test runs
-  two repos side by side; `nix flake update lodestar` here changes nothing for the
-  current hosts; nixos-manager is rebuilt and shows every host as before.
+- Estimate: 3 to 5 days of worker time in the lodestar repo, small PRs, the owner reviews
+  each. Rust: tests first, clippy clean.
+- Exit tests: the existing tests and the VM test pass unchanged; a new test runs two
+  repos side by side; nixos-manager is rebuilt and shows every host as before.
 
-**Phase 3: the public PR in nixos-config.**
+**Phase 3: cut out olympus-lib.**
 
-- Estimate: 2 to 3 hours.
-- The two exports, the agent repo option, the static external-host list (D1) or nothing
-  (D2), the clean-up of section 5. The moves wait for phase 6.
-- Exit tests: every host evaluates and builds the same as before; the public tree has no
-  address, domain or account of hestia; nixfmt is clean.
+- Estimate: 1 day of agent work, a guess.
+- New repo from the history of `nixos-config` filtered to the lib paths. A new
+  `flake.nix`. The builder takes extra modules and inputs as arguments. A spike first:
+  a minimal workstation flake and a minimal server flake on the new lib, with the
+  `follows` lines.
+- Exit tests: both spike flakes evaluate hermes and router like the untouched tree
+  (hash probe of section 8); `nix flake check` passes in the lib.
 
-**Phase 4: the olympus repo.**
+**Phase 4: cut out the two host repos.**
 
-- Owner creates `vanWaaijProductions/olympus` (private) and widens the token.
-- Estimate: 2 to 3 hours of agent work. A first commit with a README, then a PR with the
-  host files, docs, tests, scripts and the small `flake.nix`.
-- Exit tests: `nix flake check` and the hestia and themis toplevels build from olympus;
-  the hestia and themis hash equals the one from nixos-config (section 8); no credential
-  in the diff.
+- Estimate: 1 to 2 days of agent work, a guess. History filtered per repo, so `git
+  blame` still works. Each repo gets its `flake.nix`, its trimmed `flake.lock`, its
+  `AGENTS.md`, its checks and tests.
+- Exit tests, per repo: every host evaluates to the same hash as before (twelve NixOS
+  hosts and the two Macs); all toplevels of the servers build on the builders;
+  `nix flake check` passes; no input is imported that the repo does not use.
+- The repos are created private first; the two public ones are made public only after
+  the owner has read them (a secret scan before).
 
-**Phase 5: register olympus in Lodestar.**
+**Phase 5: register the repos in Lodestar and switch the hosts.**
 
-- Add the repo and the two host entries to nixos-manager's config. Do not move any host
-  yet.
-- Exit test: the dashboard shows the repo and the channel heads of olympus.
+- Add the three repos to nixos-manager's config.
+- Switch repo by repo: workstations first (a rebuild by hand is the fallback), then the
+  homelab servers one at a time, then hestia and themis last (mail; a quiet hour).
+- For each host: set its repo URL, point `origin` of `~/.flake` at the new repo, apply.
+- Exit tests per host: online in `lodestar status`, a clean apply, the toplevel differs
+  from before only in the revision, and its services still answer.
 
-**Phase 6: move the hosts, one at a time.**
+**Phase 6: close the old repo.**
 
-- First themis (nothing serves yet), then hestia (mail; do it in a quiet hour).
-- For each host: set its repo option to olympus, delete the host file from nixos-config
-  in the same step, re-clone `~/.flake` from olympus on the host, apply.
-- Exit tests per host: online in `lodestar status`, the apply is clean, the toplevel
-  differs from before only in the revision, and its services still answer (mail
-  ports, Odoo login).
-
-**Phase 7: after.**
-
-- Write the two-repo workflow in `AGENTS.md`. Move this plan into olympus.
+- README of `nixos-config` points to the three repos; archive it (Q9). Write the
+  three-repo workflow into each `AGENTS.md`. Move the plans about servers into
+  `olympus-servers`.
 
 ## 10. Rollback
 
-Each phase can be undone alone: close the PR, or revert it and promote again.
-In phase 6 a host moves back by restoring its file in nixos-config and its old repo
-option; Lodestar keeps listing it under the other repo until the entry is removed.
+Each phase can be undone alone. Before phase 5 nothing deployed changed: delete the new
+repos. In phase 5 a host moves back by setting its repo URL back to `nixos-config` (it
+stays alive until phase 6).
 
 ## 11. Risks
 
 | Risk | What it does | Answer |
 |---|---|---|
-| Lodestar change breaks the existing hosts | Applies stop for the whole fleet | Single-repo behaviour pinned by tests; deploy to nixos-manager only after the owner's review |
-| Aggregators lose hestia and themis | No monitoring of mail, Odoo, client sites | Decide D1 or D2 before phase 6; do not move a host before its monitoring entry exists |
-| The agent on a moved host cannot fetch olympus | The host stays on its old commit | Phase 5 checks the token and the `wheel` membership; phase 6 moves one host at a time |
-| The agent host cannot read the token (`root:wheel`) | My local evaluations fail | Use the `gh` credential helper; test it in phase 4 |
-| Two lock bumps for shared changes | A change in the shared modules reaches hestia only after `nix flake update nixos-config` in olympus | Written in `AGENTS.md`; olympus follows `stable` of nixos-config |
-| Renamed repo URL in the agent module | Hosts clone the wrong repo | The new option has no default that hides a mistake; assert it is set when `fleet = true` |
-| The history stays public | Old hestia files remain readable | Accepted; a history rewrite would break every clone and lock |
+| Lodestar change breaks the existing hosts | Applies stop fleet-wide | Single-repo behaviour pinned by tests; deploy to nixos-manager only after review |
+| A server cannot read the private servers repo | Its flake does not evaluate; applies fail | Check the token and the `wheel` membership on every server before phase 5; switch one host at a time |
+| `follows` drifts | Two nixpkgs in one host | One check per repo that the lock holds one nixpkgs |
+| Shared change needs three steps | A default changes in lib, then a bump in each consumer | Written in `AGENTS.md`; each consumer follows the lib's `stable` branch |
+| Specialargs and `tools` split badly | A module cannot find a helper | Phase 3 spike; the hash probe over every host catches it |
+| The agent host cannot read the token (`root:wheel`) | My own evaluations of the private repo fail | Use the `gh` credential helper; test it in phase 4 |
+| Work Mac (atlas) cannot reach a repo | Its evaluation fails | Public repos need no key; check atlas in phase 4 |
+| The history stays public | Old files remain readable in `nixos-config` | Accepted; a history rewrite would break every clone and lock |
 
-## 12. Only the owner can do
+## 12. Questions
+
+Numbers are stable across versions. **Needs your answer** first; then the ones that are
+decided or moot.
+
+**Needs your answer (asked in chat, timed out; my recommended answer is applied):**
+
+**Q8. Which repos are private?**
+It decides whether the homelab map and hestia and themis stay readable.
+Recommended: lib and workstations public, servers private (homelab and hosting). One
+simple rule, and the lib and workstations stay shareable. Alternatives: all three public
+plus a fourth private repo for hestia and themis only; all private; all public.
+
+**Q9. What happens to `Waayway/nixos-config`?**
+It holds all history today; PRs #28 and #29 point at it.
+Recommended: three new repos with the history filtered per repo, and `nixos-config`
+archived with a README that points to them. That keeps `git blame` and leaves no
+dangling PRs. Alternatives: rename it to the lib; three fresh repos without history.
+
+**Q10. Names and owner.**
+Names: `olympus-lib`, `olympus-workstations`, `olympus-servers`.
+Recommended: lib and workstations under `Waayway`, servers under `vanWaaijProductions`
+(the read-only token for private repos already covers that organisation). Alternatives:
+all three under the organisation; all three under `Waayway`.
+
+**Q11. Order.**
+Lodestar can manage one repo today.
+Recommended: Lodestar several repos first, then split. It is the safest and the longest.
+Alternatives: carve the workstations out first and let them leave Lodestar until it is
+ready; split now and rebuild the servers by hand (not recommended).
+
+**Q12. What is "olympus" itself?**
+Recommended: only the naming style, repos named `olympus-<part>`. Alternatives: also a
+small meta repo `olympus` (architecture, plans, the Lodestar repo list, owner tasks,
+nothing deployed); or the name of the GitHub organisation.
+
+**Still open from v2, narrower now:**
+
+**Q5. How does the Lodestar server learn the four workstations?**
+Recommended: a runtime read of the workstation repo's output (clean, comes with the
+Lodestar change). Alternative: four static entries (quick, but a second place to edit).
+
+**Q6. Should a read-only planner write the Lodestar design before any code?**
+Recommended: yes.
+
+**Q7. Same channel names in every repo?**
+Recommended: `unstable` and `stable` with the same promote pair in all three. Workstations
+keep following `unstable` and servers `stable`.
+
+**Q3. Do plans about the servers live in `olympus-servers`?**
+Recommended: yes. This plan moves in phase 6.
+
+**Moot after v3:** Q1 (the mail and Odoo docs move with the servers), Q2 (the homelab
+Storage Box account is in the private repo), Q4 (the hosting modules are in the private
+repo anyway), the old options D1 to D3 (the aggregators stay together).
+
+## 13. Only the owner can do
 
 | Task | When | Time (estimate) |
 |---|---|---|
-| Answer Q1 to Q7 below | now | 10 min |
-| Read the Lodestar plan and answer its open points | phase 1 | 30 min |
+| Answer Q8 to Q12 and Q5 to Q7 | now | 10 min |
+| Read the Lodestar plan, answer its open points | phase 1 | 30 min |
 | Review each Lodestar PR (several) | phase 2 | 2 hours in total |
-| Say "go" to merge, promote and rebuild nixos-manager | phases 2, 3 | 10 min |
-| Create `vanWaaijProductions/olympus`; widen the `github-readonly` token to it (if the token is personal, make a new one with the org as owner and put it in 1Password) | phase 4 | 10 to 20 min |
-| Review the olympus PR and this repo's PR | phases 3, 4 | 50 min |
-| Re-clone `~/.flake` from olympus on hestia and themis | phase 6 | 15 min |
-| Watch the first applies of each moved host | phase 6 | 20 min |
+| Create the three repos (or tell me to); widen the `github-readonly` token to the private one (a personal token needs the organisation as owner, so you may have to make a new one and put it in 1Password) | phase 3 | 20 min |
+| Read the three new repos; say "go" to make the two public ones public | phase 4 | 1.5 hours |
+| Say "go" to merge, promote, and rebuild nixos-manager | phases 2, 5 | 20 min |
+| Re-point `~/.flake` on the servers and workstations that Lodestar cannot do itself; watch the first applies | phase 5 | 1 hour |
 
-Total owner time: about 4.5 hours, over a few weeks. The calendar is set by phase 2.
-
-## 13. Questions
-
-**Q1. Do the two operating docs, `docs/mail.md` and `docs/odoo.md`, move to olympus?**
-They describe the generic modules but carry the real domain names. Recommended: move.
-
-**Q2. The homelab's Storage Box account.**
-Hestia has its own sub-account; the homelab has another under the same main number, in
-the public backup modules. Moving hestia's lines does not hide the main number.
-Recommended: leave it (a user name alone cannot log in; the key is in 1Password).
-
-**Q3. Do plans about hestia or themis live in olympus from now on?**
-Recommended: yes. This plan moves in phase 7.
-
-**Q4. Do the hosting modules (mail, Odoo, Traefik, backup, about 3100 lines with the mail plan tool) stay in nixos-config or move to olympus?**
-Staying keeps olympus small and the change small. Moving makes the public repo hold no
-hosting code at all, but it means untangling the monitor, which reads `hosting.mail`
-and `hosting.traefik` of every host. Recommended: stay, with example values only.
-
-**Q5. Monitor and router: D1 (a static list in nixos-config), D2 (Lodestar serves it) or D3 (the monitor moves)?**
-Recommended: D1 now, D2 when Lodestar has several repos.
-
-**Q6. Should a read-only planner write the Lodestar design before any code?**
-Recommended: yes. The change touches the mirror, the build gate, the data and the API.
-
-**Q7. Do hestia and themis follow channel names `unstable` and `stable` in olympus too?**
-Recommended: yes, the same two names and the same promote pair. One habit for both.
-
-Defaults I apply unless you object: the host names `hestia` and `themis` stay in public
-comments; olympus has the branches `unstable` and `stable`; nothing moves before
-phase 6.
+Total owner time: about 6 hours over several weeks. Phase 2 sets the calendar.
