@@ -26,7 +26,7 @@ The new shape:
 | `olympus-servers` | every server: homelab and hosting (hestia, themis) | private |
 
 Each of the two host repos takes `olympus-lib` as a flake input and adds only the
-inputs it needs. Lodestar manages all three repos.
+inputs it needs. Lodestar manages the two host repos.
 
 What this does not do: it does not remove anything from the git history of
 `nixos-config`. What was published stays published. It stops new detail from going out
@@ -64,7 +64,7 @@ All made by the owner (section 12 has the questions):
     companion-modules      deploy-rs, generators
 
   Lodestar (on nixos-manager, in olympus-servers)
-    manages all three repos
+    manages the two host repos
 ```
 
 - `olympus-lib` exports the NixOS builder `mkSystem`, the user and home builders, the
@@ -157,14 +157,25 @@ What has to change (a planner settles the design):
   planner designs the evaluation (timeouts, caching by commit, what the dashboard shows
   when a repo does not evaluate). Whether `fleet` stays a host-file attribute or also
   becomes a module option is part of that design; the bool itself is the contract.
-- Private repo (servers): the mirror and the builders fetch with the read-only token. On
-  every server the agent fetches as the host user; the token file is `root:wheel` mode
-  0440, so the host user must be in `wheel` (to check).
-- A server with one repo in its config must behave exactly as today.
+- Private repos: **the earlier claim here was wrong.** The mirror runs git with the system
+  and global config switched off, so the credential helper of `github.nix` is never asked,
+  and `lodestar-server` is not in `wheel`, so it cannot read the `root:wheel 0440` token
+  file. The design gives the server one token file per repo that it reads itself (PR 4).
+  The builder never fetches the repo. The agent on each host does fetch as the host user,
+  and that user is in `wheel` (`modules/common/users/user.nix`): verified.
+- A server with one repo in its config must behave exactly as today. The single repo of
+  today is named `default` while the switch runs.
+- No database change: every table is keyed by host or apply id, and a host is in one repo.
+- `olympus-lib` is **not** a Lodestar repo: it has no hosts. Lodestar manages the two
+  host repos. (Updating `nixpkgs` through the lib is a later design.)
+- Each host needs a fresh clone from its new repo by hand: the agent fetches its own
+  `repoUrl` (not `origin`) and refuses a checkout that does not fast-forward, and the
+  filtered histories are unrelated to the old one.
 
-Effort: a read-only planner first, then roughly 3 to 5 days of worker time (a guess until
-the planner has read the 22 uses of the mirror and the 38 files that mention a channel).
-Lodestar is deployed through its own PRs and a rebuild of nixos-manager.
+Effort (planner, 2026-12-08): 11 core PRs, about 96 hours (range 75 to 120), about 12
+working days, and 2 optional PRs. My earlier "3 to 5 days" was too low. The full design:
+`docs/plans/2026-12-08-lodestar-multi-repo-design.md`. Lodestar is deployed through its
+own PRs and a rebuild of nixos-manager.
 
 ## 8. What was checked
 
@@ -209,8 +220,9 @@ Not verified:
 
 **Phase 2: Lodestar builds it.**
 
-- Estimate: 3 to 5 days of worker time in the lodestar repo, small PRs, the owner reviews
-  each. Rust: tests first, clippy clean.
+- Estimate: about 96 hours (12 working days) of worker time in the lodestar repo, 11
+  small PRs plus 2 optional ones, the owner reviews each. PR 1 (tests that pin today's
+  single-repo behaviour) is running. Rust: tests first, clippy clean.
 - Exit tests: the existing tests and the VM test pass unchanged; a new test runs two
   repos side by side; nixos-manager is rebuilt and shows every host as before.
 
@@ -285,6 +297,15 @@ its default.
 | Q11 | Order | Lodestar several repos first, then the split. |
 | Q12 | What is "olympus"? | The naming style only; no meta repo. |
 | Q3 | Do plans about the servers live in `olympus-servers`? | Not answered. Default applied: yes; this plan moves in phase 6. |
+
+Three more questions came out of the Lodestar design. None blocks PR 1 to PR 7; the
+defaults apply until you say otherwise.
+
+| L | Question | Default |
+|---|---|---|
+| L1 | Keep the name `default` for the old nixos-config repo while the switch runs? | Yes: no re-clone and no republish of the build index. |
+| L2 | With one repo, may the JSON gain new fields? (Byte-identical JSON costs about 2 hours more.) | Yes, additive fields are allowed. |
+| L3 | Should Lodestar manage `olympus-lib` for the software updater? | No, not in this series; the updater runs on one host repo. |
 
 Moot since v3: Q1 (the mail and Odoo docs move with the servers), Q2 (the homelab
 Storage Box account is in the private repo), Q4 (the hosting modules are in the private
