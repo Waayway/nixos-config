@@ -20,6 +20,8 @@ at `~/.flake` on each machine. Read this before changing anything.
 | monitor | Proxmox VM 140, Grafana + Prometheus + Loki, alerts (`docs/monitoring.md`) | x86_64-linux | monitor | servers |
 | iris | Proxmox VM 101, Hermes Agent (Discord bot), dashboard `agent.vanwaaij.com` (`docs/agent.md`) | x86_64-linux | iris | servers |
 | cache | Proxmox VM 171, build cache + Lodestar builder (docs/plans/2026-10-29-build-cache-design.md) | x86_64-linux | cache | servers |
+| hestia | Hetzner Cloud CX23, the always-up node: mail (Stalwart), Odoo (`docs/mail.md`, `docs/odoo.md`) | x86_64-linux | hestia | servers |
+| themis | Hetzner Cloud CX33, client production sites, Orakel first; the old `primary-server`, reinstalled (`docs/themis.md`) | x86_64-linux | themis | servers |
 
 Homelab: Proxmox host `pve` (`ssh pve`, root, on the tailnet; LAN
 10.0.10.0/24, gateway 10.0.10.1). Other VMs there still run Rocky/Debian and are
@@ -30,8 +32,7 @@ repo. **VM disks go on `store-lvm`** (1 TiB iSCSI LUN from TrueNAS;
 pool) is only for VMs that must run while TrueNAS is down: truenas (130), router
 (110), vpn (118). store-lvm isn't backed up and stalls while TrueNAS restarts. Tailscale policy edits go through the API with the 1Password Homelab item
 `tailscale-policy-authkey` (`docs/lodestar.md`). `docs/homelab.md` has the inventory.
-Not managed by this repo: the Hetzner `primary-server`, the old work laptop
-(`14m2max`), the Jenkins VM.
+Not managed by this repo: the old work laptop (`14m2max`), the Jenkins VM.
 
 ## Layout
 
