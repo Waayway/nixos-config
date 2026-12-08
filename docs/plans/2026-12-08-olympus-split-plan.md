@@ -298,14 +298,13 @@ its default.
 | Q12 | What is "olympus"? | The naming style only; no meta repo. |
 | Q3 | Do plans about the servers live in `olympus-servers`? | Not answered. Default applied: yes; this plan moves in phase 6. |
 
-Three more questions came out of the Lodestar design. None blocks PR 1 to PR 7; the
-defaults apply until you say otherwise.
+Three more questions came out of the Lodestar design. All answered.
 
-| L | Question | Default |
+| L | Question | Answer (owner, 2026-12-08) |
 |---|---|---|
-| L1 | Keep the name `default` for the old nixos-config repo while the switch runs? | Yes: no re-clone and no republish of the build index. |
+| L1 | Keep the name `default` for the old nixos-config repo while the switch runs? | Yes (default kept): no re-clone and no republish of the build index. |
 | L2 | With one repo, may the JSON gain new fields? (Byte-identical JSON costs about 2 hours more.) | Yes, additive fields are allowed. |
-| L3 | Should Lodestar manage `olympus-lib` for the software updater? | No, not in this series; the updater runs on one host repo. |
+| L3 | Should Lodestar manage `olympus-lib` for the software updater? | No. Each host repo pins the lib in its own `flake.lock`, and that is enough: a lib change reaches a host repo through a normal lock bump there. |
 
 Moot since v3: Q1 (the mail and Odoo docs move with the servers), Q2 (the homelab
 Storage Box account is in the private repo), Q4 (the hosting modules are in the private
