@@ -299,7 +299,7 @@ Open points the planner will raise go into section 7 and into the Lodestar desig
 | Answer the questions (done) | now | 0 |
 | Read the Lodestar plan, answer its open points | phase 1 | 30 min |
 | Review each Lodestar PR (several) | phase 2 | 2 hours in total |
-| Create the three repos (or tell me to); widen the `github-readonly` token to the private one (a personal token needs the organisation as owner, so you may have to make a new one and put it in 1Password) | phase 3 | 20 min |
+| Create the three repos (done 2026-12-08, all private; the two public ones stay private until you have read them). Still yours: widen the `github-readonly` token to `olympus-servers` (a personal token needs the organisation as owner, so you may have to make a new one and put it in 1Password) | phase 3 | 20 min |
 | Read the three new repos; say "go" to make the two public ones public | phase 4 | 1.5 hours |
 | Say "go" to merge, promote, and rebuild nixos-manager | phases 2, 5 | 20 min |
 | Re-point `~/.flake` on the servers and workstations that Lodestar cannot do itself; watch the first applies | phase 5 | 1 hour |
