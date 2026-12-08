@@ -207,6 +207,38 @@ lib.optionalAttrs hostPlatform.isLinux {
       '';
     };
 
+    extraPaths = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = ''
+        More directories backed up as files, added to `paths`. Exists so a host can add
+        data (an app run by hand, say) without replacing the default list, which follows
+        what the host runs.
+      '';
+    };
+
+    sqlite = mkOption {
+      type = types.attrsOf types.str;
+      default = { };
+      example = {
+        orakel = "/var/lib/orakel/data/orakel.db";
+      };
+      description = ''
+        SQLite databases by name. Each is copied with `sqlite3 .backup` before restic
+        runs, which is safe while the app is writing; copying the file itself in WAL
+        mode is not.
+      '';
+    };
+
+    sqliteAsOwner = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Run each `.backup` as the database file's owner, so a running app never finds
+        root-owned `-wal` and `-shm` files next to its database.
+      '';
+    };
+
     onCalendar = mkOption {
       type = types.str;
       default = "*-*-* 03:30";
@@ -290,7 +322,8 @@ lib.optionalAttrs hostPlatform.isLinux {
         inherit (cfg) healthchecksReference;
         repos.${cfg.repository} = {
           local = {
-            inherit (cfg) paths;
+            paths = cfg.paths ++ cfg.extraPaths;
+            inherit (cfg) sqlite sqliteAsOwner;
             inherit prepare;
           };
           timerConfig.OnCalendar = cfg.onCalendar;

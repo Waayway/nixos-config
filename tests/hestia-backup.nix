@@ -125,9 +125,19 @@ assert lib.all (a: a.assertion) on.assertions;
 assert restic.enable;
 assert lib.attrNames restic.repos == [ cfg.repository ];
 assert repo.local.prepare != null;
-assert repo.local.paths == cfg.paths;
-# nothing SQLite here, and no TrueNAS: this host has neither
-assert repo.local.sqlite == { };
+assert repo.local.paths == cfg.paths ++ cfg.extraPaths;
+# the temporary Orakel site: its SQLite database goes through `.backup` (as the file's
+# owner, so the running site never meets root-owned -wal files), its uploads are
+# copied as files, and the Odoo/mail entries are still there beside them
+assert repo.local.sqlite == cfg.sqlite;
+assert cfg.sqlite ? orakel;
+assert repo.local.sqliteAsOwner;
+assert lib.all (p: lib.elem p repo.local.paths) cfg.extraPaths;
+assert lib.all (p: lib.elem p repo.local.paths) cfg.paths;
+assert cfg.paths != [ ];
+# the raw database file is never in the file list: a WAL database copied as a file can be torn
+assert lib.all (db: !(lib.elem db repo.local.paths)) (lib.attrValues cfg.sqlite);
+# no TrueNAS: this host has none
 assert repo.truenas == [ ];
 assert !on.truenas.enable;
 

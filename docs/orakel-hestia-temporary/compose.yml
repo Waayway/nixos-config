@@ -1,0 +1,71 @@
+# Orakel as it runs in production today, moved to hestia for a while.
+# Same images, same hardening. Differences from the old file (and only these):
+#   - no Traefik labels and no `proxy` network: hestia's Traefik gets a route file
+#     (traefik-orakel.toml) and reaches the containers on 127.0.0.1
+#   - ports are published on 127.0.0.1 only
+#   - `pull_policy: never`: the images are loaded by hand (`docker load`), never pulled
+#   - secrets come from `.env` next to this file (made from the 1Password item
+#     `orakel-production`), not from the old host
+name: orakel
+
+services:
+  backend:
+    image: ghcr.io/vanwaaijproductions/orakel-api:7089699
+    pull_policy: never
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:18080:8080"
+    volumes:
+      # The data dir, not the file: SQLite creates -wal and -shm next to orakel.db.
+      - /var/lib/orakel/data:/app/data
+      - /var/lib/orakel/data/uploads:/app/uploads
+    env_file: .env
+    environment:
+      APP_ENV: production
+      MAX_UPLOAD_SIZE_MB: "25"
+      DB_PATH: /app/data/orakel.db
+      CORS_ORIGINS: https://hetorakeltheater.nl
+      PUBLIC_ADDRESS: https://hetorakeltheater.nl
+      SWAGGER_ENABLED: "false"
+      LOG_LEVEL: warn
+      TIMEZONE: Europe/Amsterdam
+      SMTP_HOST: h57.mijn.host
+      SMTP_PORT: "587"
+      SMTP_USER: noreply@hetorakeltheater.nl
+      SMTP_FROM_NAME: Stichting Het Orakel Theater Producties
+      SMTP_FROM_EMAIL: noreply@hetorakeltheater.nl
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  frontend:
+    image: ghcr.io/vanwaaijproductions/orakel-web:datefix-20261202
+    pull_policy: never
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:13000:3000"
+    environment:
+      - HOSTNAME=0.0.0.0
+      - NEXT_PUBLIC_API_URL=https://hetorakeltheater.nl/api
+      - NEXT_PRIVATE_API_URL=http://backend:8080/api
+      - BACKEND_URL=http://backend:8080
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:3000"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - backend

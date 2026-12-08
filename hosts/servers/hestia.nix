@@ -104,12 +104,35 @@
       host = "u592252-sub3.your-storagebox.de";
       hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIICf9svRenC/PLKIL9nk6K/pxQgoiFC41wTNvoIncOxs";
     };
+
+    # TEMPORARY (owner, 2026-12-08): the live Orakel site runs here under plain docker
+    # compose, started by hand, while primary-server is reinstalled. Not a Nix module on
+    # purpose: docs/orakel-hestia-temporary.md. Only the two things Nix has to own are
+    # set: the container engine (in `config` below) and the backup of the site's data
+    # (here). Remove both, and delete /var/lib/orakel, when the site moves back.
+    hosting.backup.sqlite.orakel = "/var/lib/orakel/data/orakel.db";
+    hosting.backup.sqliteAsOwner = true;
+    hosting.backup.extraPaths = [ "/var/lib/orakel/data/uploads" ];
   };
 
   config =
-    { lib, modulesPath, ... }:
+    {
+      lib,
+      modulesPath,
+      pkgs,
+      ...
+    }:
     {
       imports = [ (modulesPath + "/profiles/qemu-guest.nix") ];
+
+      # TEMPORARY: the container engine for the hand-run Orakel site (see `options`
+      # above). `docker-compose` is the standalone binary: the engine package has no
+      # `docker compose` plugin. `sqlite` is for checking the restored database.
+      virtualisation.docker.enable = true;
+      environment.systemPackages = [
+        pkgs.docker-compose
+        pkgs.sqlite
+      ];
 
       services.whoami = {
         enable = true;
