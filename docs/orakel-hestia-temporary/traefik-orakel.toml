@@ -1,0 +1,30 @@
+# Route for the temporary Orakel site on hestia's Traefik. Written by hand into
+# /var/lib/traefik/dynamic/ (Traefik watches that folder: no rebuild, no restart).
+# Delete the file and the route is gone.
+#
+# /api goes straight to the backend, as on the old host. The rest goes to the frontend.
+# The longer rule wins on its own; the priorities just say so out loud.
+
+[http.routers.orakel-api]
+  rule = "Host(`hetorakeltheater.nl`) && PathPrefix(`/api`)"
+  entryPoints = ["websecure"]
+  service = "orakel-api"
+  priority = 200
+  [http.routers.orakel-api.tls]
+    certResolver = "letsencrypt"
+
+[http.routers.orakel-web]
+  rule = "Host(`hetorakeltheater.nl`)"
+  entryPoints = ["websecure"]
+  service = "orakel-web"
+  priority = 100
+  [http.routers.orakel-web.tls]
+    certResolver = "letsencrypt"
+
+[http.services.orakel-api.loadBalancer]
+  [[http.services.orakel-api.loadBalancer.servers]]
+    url = "http://127.0.0.1:18080"
+
+[http.services.orakel-web.loadBalancer]
+  [[http.services.orakel-web.loadBalancer.servers]]
+    url = "http://127.0.0.1:13000"
