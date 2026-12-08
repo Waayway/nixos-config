@@ -1,12 +1,14 @@
-# Plan v3: three repos, olympus-lib, olympus-workstations, olympus-servers
+# Plan v4: three repos, olympus-lib, olympus-workstations, olympus-servers
 
-Status: DRAFT v3. Nothing is built. Written 2026-12-08.
+Status: DRAFT v4. Nothing is built. Written 2026-12-08. The decisions are made; the
+Lodestar design (phase 1) is being written by a read-only planner.
 
-Changed since v2 (v1 and v2 are in the git history of this branch): the owner wants
-**three repos**, not two: a lib with the defaults, one for workstations, one for servers.
-"olympus" is the name of the whole style. Five questions (Q8 to Q12) were asked in chat
-and **not answered yet**; this plan applies my recommended answer to each and says so.
-Questions Q1, Q2, Q4 and Q5 of earlier versions are moot or smaller now (section 12).
+Changed since v3: the owner answered every open question (section 12): servers private
+only, the rest as recommended, and the Lodestar host list is built from the `fleet`
+flag (Q5). Phase 1 has started. v1 to v3 are in the git history of this branch.
+
+Earlier: the owner wants **three repos**: a lib with the defaults, one for workstations,
+one for servers. "olympus" is the name of the whole style (repos named `olympus-<part>`).
 
 ## 1. Summary
 
@@ -33,15 +35,17 @@ the client domains are in DNS and in certificate logs.
 
 ## 2. Decisions
 
-Made by the owner:
+All made by the owner (section 12 has the questions):
 
-- Three repos: lib, workstations, servers.
-- "olympus" is the umbrella name of the style.
-- Lodestar manages several repos (since v2).
-
-Applied as my recommendation, because the questions timed out (section 12):
-visibility (Q8), the fate of `nixos-config` (Q9), owner and names (Q10), order (Q11),
-what "olympus" is (Q12).
+- Three repos: lib, workstations, servers. "olympus" is the umbrella name of the style.
+- Only `olympus-servers` is private (Q8). The lib and the workstations are public.
+- `nixos-config` is archived; three new repos with history filtered per repo (Q9).
+- Owner and names (Q10): `Waayway/olympus-lib` and `Waayway/olympus-workstations`,
+  `vanWaaijProductions/olympus-servers`.
+- Order (Q11): Lodestar several repos first, then split.
+- "olympus" is only the naming style (Q12); no meta repo.
+- Lodestar manages several repos; a host joins by its `fleet` bool (Q5); a planner
+  writes the design first (Q6); channels `unstable` and `stable` everywhere (Q7).
 
 ## 3. How it works
 
@@ -144,10 +148,15 @@ What has to change (a planner settles the design):
 - The mirror, the fetch, the channel heads and the build gate: keyed by repo and channel.
 - A host belongs to one repo; names stay unique across repos.
 - API, CLI and dashboard show the repo; promote per repo.
-- The host list: the servers come from `olympus-servers` as today. The workstations
-  come from either a static entry per host (four names) or a runtime read of the
-  workstation repo's output. The runtime read is cleaner and removes the build-time
-  link between repos (Q5).
+- The host list (Q5, decided): a host joins Lodestar by its **`fleet` bool**. Today
+  `fleet = true;` in the host file turns on `services.lodestar-agent`, and
+  `lodestar.lib.hostsFrom` already lists exactly the hosts with the agent on. Each repo
+  exposes that list as a flake output from its own configurations. The Lodestar server
+  reads it **at runtime** from each repo's mirror head. There is no build-time input
+  between the repos, so the servers' lock never gets nix-darwin or nix-homebrew. The
+  planner designs the evaluation (timeouts, caching by commit, what the dashboard shows
+  when a repo does not evaluate). Whether `fleet` stays a host-file attribute or also
+  becomes a module option is part of that design; the bool itself is the contract.
 - Private repo (servers): the mirror and the builders fetch with the read-only token. On
   every server the agent fetches as the host user; the token file is `root:wheel` mode
   0440, so the host user must be in `wheel` (to check).
@@ -191,10 +200,12 @@ Not verified:
 
 **Phase 1: the Lodestar plan.**
 
-- A read-only planner writes the design of section 7: config shape, data model,
-  migration, API, tests, the order of the PRs. The owner answers Q5 and Q6 first.
+- A read-only planner (Opus 5.5, started 2026-12-08, on a frozen export of Lodestar
+  `origin/main`) writes the design of section 7: config shape, data model, migration,
+  runtime host discovery, API, tests, the order of the PRs. The brief states the decisions
+  of section 2 as fixed.
 - Exit test: a plan the owner has read, with today's single-repo behaviour pinned as a
-  test.
+  test. The first Lodestar PR is only tests.
 
 **Phase 2: Lodestar builds it.**
 
@@ -260,65 +271,32 @@ stays alive until phase 6).
 
 ## 12. Questions
 
-Numbers are stable across versions. **Needs your answer** first; then the ones that are
-decided or moot.
+Numbers are stable across versions. All questions are answered, except Q3, which has
+its default.
 
-**Needs your answer (asked in chat, timed out; my recommended answer is applied):**
+| Q | Question | Answer (owner, 2026-12-08) |
+|---|---|---|
+| Q5 | How does the Lodestar server learn the workstations? | From the `fleet` bool: each repo exposes its fleet hosts, the server reads them at runtime (section 7). Not a static list. |
+| Q6 | Should a read-only planner write the Lodestar design first? | Yes. Running. |
+| Q7 | Same channel names in every repo? | Yes: `unstable` and `stable`, same promote pair. |
+| Q8 | Which repos are private? | Only the servers. |
+| Q9 | What happens to `Waayway/nixos-config`? | Three new repos with history filtered per repo; `nixos-config` is archived with a README that points to them. |
+| Q10 | Names and owner | `Waayway/olympus-lib`, `Waayway/olympus-workstations`, `vanWaaijProductions/olympus-servers`. |
+| Q11 | Order | Lodestar several repos first, then the split. |
+| Q12 | What is "olympus"? | The naming style only; no meta repo. |
+| Q3 | Do plans about the servers live in `olympus-servers`? | Not answered. Default applied: yes; this plan moves in phase 6. |
 
-**Q8. Which repos are private?**
-It decides whether the homelab map and hestia and themis stay readable.
-Recommended: lib and workstations public, servers private (homelab and hosting). One
-simple rule, and the lib and workstations stay shareable. Alternatives: all three public
-plus a fourth private repo for hestia and themis only; all private; all public.
-
-**Q9. What happens to `Waayway/nixos-config`?**
-It holds all history today; PRs #28 and #29 point at it.
-Recommended: three new repos with the history filtered per repo, and `nixos-config`
-archived with a README that points to them. That keeps `git blame` and leaves no
-dangling PRs. Alternatives: rename it to the lib; three fresh repos without history.
-
-**Q10. Names and owner.**
-Names: `olympus-lib`, `olympus-workstations`, `olympus-servers`.
-Recommended: lib and workstations under `Waayway`, servers under `vanWaaijProductions`
-(the read-only token for private repos already covers that organisation). Alternatives:
-all three under the organisation; all three under `Waayway`.
-
-**Q11. Order.**
-Lodestar can manage one repo today.
-Recommended: Lodestar several repos first, then split. It is the safest and the longest.
-Alternatives: carve the workstations out first and let them leave Lodestar until it is
-ready; split now and rebuild the servers by hand (not recommended).
-
-**Q12. What is "olympus" itself?**
-Recommended: only the naming style, repos named `olympus-<part>`. Alternatives: also a
-small meta repo `olympus` (architecture, plans, the Lodestar repo list, owner tasks,
-nothing deployed); or the name of the GitHub organisation.
-
-**Still open from v2, narrower now:**
-
-**Q5. How does the Lodestar server learn the four workstations?**
-Recommended: a runtime read of the workstation repo's output (clean, comes with the
-Lodestar change). Alternative: four static entries (quick, but a second place to edit).
-
-**Q6. Should a read-only planner write the Lodestar design before any code?**
-Recommended: yes.
-
-**Q7. Same channel names in every repo?**
-Recommended: `unstable` and `stable` with the same promote pair in all three. Workstations
-keep following `unstable` and servers `stable`.
-
-**Q3. Do plans about the servers live in `olympus-servers`?**
-Recommended: yes. This plan moves in phase 6.
-
-**Moot after v3:** Q1 (the mail and Odoo docs move with the servers), Q2 (the homelab
+Moot since v3: Q1 (the mail and Odoo docs move with the servers), Q2 (the homelab
 Storage Box account is in the private repo), Q4 (the hosting modules are in the private
 repo anyway), the old options D1 to D3 (the aggregators stay together).
+
+Open points the planner will raise go into section 7 and into the Lodestar design.
 
 ## 13. Only the owner can do
 
 | Task | When | Time (estimate) |
 |---|---|---|
-| Answer Q8 to Q12 and Q5 to Q7 | now | 10 min |
+| Answer the questions (done) | now | 0 |
 | Read the Lodestar plan, answer its open points | phase 1 | 30 min |
 | Review each Lodestar PR (several) | phase 2 | 2 hours in total |
 | Create the three repos (or tell me to); widen the `github-readonly` token to the private one (a personal token needs the organisation as owner, so you may have to make a new one and put it in 1Password) | phase 3 | 20 min |
