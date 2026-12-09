@@ -243,11 +243,11 @@ lib.optionalAttrs hostPlatform.isLinux {
           }
           {
             assertion = cfg.staging.emailAllowlist != [ ];
-            message = "hosting.orakel.staging.emailAllowlist must not be empty: staging must never mail real visitors.";
+            message = "hosting.orakel.staging.emailAllowlist must not be empty: staging must never mail real visitors (a list only the owner can give).";
           }
           {
             assertion = cfg.production.open || cfg.production.emailAllowlist != [ ];
-            message = "hosting.orakel.production.emailAllowlist must not be empty while production is not open: until then it may mail only that list.";
+            message = "hosting.orakel.production.emailAllowlist must not be empty while production is not open: until then it may mail only that list (a list only the owner can give).";
           }
           {
             assertion = cfg.production.domain != cfg.staging.domain;

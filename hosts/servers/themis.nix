@@ -27,14 +27,98 @@
   # fleet and admin traffic once enrolled. `tag:themis` has to be in the Tailscale policy's
   # tagOwners (owned by tag:nixos) before the host can join with it.
   #
-  # Nothing is served yet. The sites come in the PR that adds the Orakel flake input, because a
-  # private flake input has to reach every server's credentials first (docs/themis.md).
-  options = { };
+  # What it serves: Orakel production (hetorakeltheater.nl) and staging, behind Cloudflare's
+  # proxy, on this host's own public IP (modules/server/hosting/orakel.nix).
+  options = {
+    hosting.traefik = {
+      enable = true;
+      servicePrefix = "themis-";
+      # Ports 80 and 443 and a Let's Encrypt certificate per site over HTTP-01, as on hestia.
+      # The DNS records have to exist before the first start, or ACME keeps failing.
+      public = {
+        enable = true;
+        acme.email = "thijs@vanwaaij.com";
+      };
+    };
+
+    # ---- values only the owner can give ----------------------------------------------------
+    # None of these has a default, and none is guessed: while one is `null` or empty,
+    # evaluating this host stops with a message that names it (the application refuses to
+    # start production without them). Production stays closed until `production.open`: no
+    # scheduler, mail only to its allow-list.
+    hosting.orakel = {
+      enable = true;
+      smtp = {
+        host = null;
+        user = null;
+        fromEmail = null;
+        # port = 587;
+        # fromName = "…";
+      };
+      production = {
+        turnstileSiteKey = null;
+        emailAllowlist = [ ];
+        # open = true;  # the one edit that opens the site
+      };
+      staging = {
+        turnstileSiteKey = null;
+        emailAllowlist = [ ];
+      };
+    };
+    # ----------------------------------------------------------------------------------------
+
+    # The public IPv4 Hetzner gave this server (read from the host itself on 2026-12-09).
+    # There is no public IPv6 in use.
+    homelab.monitoring.publicAddress = "46.225.24.182";
+
+    # Like hestia, no LAN: the monitor reaches this host and takes its journal over the
+    # tailnet (docs/monitoring.md, "Adding something"). Both are stable per-node Tailscale
+    # IPs; the firewall rules key on addresses, not names. Needs the Tailscale grants for
+    # tag:themis before either direction passes traffic.
+    homelab.monitoring.address = "100.107.212.67"; # this host's own tailnet IP
+    homelab.monitoring.serverAddress = "100.124.151.3"; # the monitor's tailnet IP
+
+    # Nightly restic of production's database and uploads (docs/hestia-restore.md has the
+    # runbook, the repository name aside). The Storage Box is the one hestia already uses
+    # (same sub-account, same key, same host key), with a repository of its own: the folder
+    # `restic/themis`, the unit `restic-themis`, the password item `restic-themis`. Staging
+    # is not backed up. Trade-off the owner chose: a stolen key from either of the two
+    # internet-facing hosts can delete the other's backups.
+    hosting.backup = {
+      enable = true;
+      repository = "themis";
+      storageBox = {
+        user = "u592252-sub3";
+        host = "u592252-sub3.your-storagebox.de";
+        hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIICf9svRenC/PLKIL9nk6K/pxQgoiFC41wTNvoIncOxs";
+      };
+      healthchecksReference = "op://Homelab/healthchecks-themis-backup/url";
+      sqlite.orakel = "/var/lib/orakel/orakel.db";
+      sqliteAsOwner = true;
+      extraPaths = [ "/var/lib/orakel/uploads" ];
+    };
+  };
 
   config =
-    { lib, modulesPath, ... }:
     {
-      imports = [ (modulesPath + "/profiles/qemu-guest.nix") ];
+      inputs,
+      lib,
+      modulesPath,
+      tools,
+      ...
+    }:
+    {
+      imports = [
+        (modulesPath + "/profiles/qemu-guest.nix")
+        # The Orakel site's own module (its `services.orakel` options): only this host imports
+        # it, because the input is a private repository (docs/themis.md).
+        inputs.orakel.nixosModules.default
+      ];
+
+      # Cloudflare proxies both Orakel names, so every request reaches Traefik from one of its
+      # edge addresses. Traefik believes the visitor's address in the forwarded headers only from
+      # these, and the application is told to trust the same list (hosting.orakel).
+      hosting.traefik.public.trustedForwarders = (tools.cloudflareRanges { }).all;
 
       bootloader = "grub";
       boot.loader.grub.device = lib.mkForce "/dev/sda";
