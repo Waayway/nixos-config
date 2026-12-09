@@ -129,9 +129,11 @@ let
               if repo.local.sqliteAsOwner then
                 ''
                   # As the file's owner: a WAL database whose app is stopped would otherwise
-                  # get root-owned -wal/-shm files that the app then cannot open.
-                  owner=$(stat -c %U ${lib.escapeShellArg path})
-                  group=$(stat -c %G ${lib.escapeShellArg path})
+                  # get root-owned -wal/-shm files that the app then cannot open. Numeric ids (%u, %g):
+                  # a container user has no name on the host, `stat %G` then says UNKNOWN and
+                  # `chown` fails, which failed the whole backup run.
+                  owner=$(stat -c %u ${lib.escapeShellArg path})
+                  group=$(stat -c %g ${lib.escapeShellArg path})
                   tmp=$(mktemp -d "$state/sqlite/.${db}.XXXXXX")
                   chown "$owner:$group" "$tmp"
                   setpriv --reuid="$owner" --regid="$group" --clear-groups \
