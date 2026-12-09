@@ -16,7 +16,11 @@
 
   tags = [ "tag:router" ];
 
-  fleet = true;
+  fleet = {
+    member = true;
+    role = "server";
+    location = "home";
+  };
 
   # The front door: Traefik for every route in the flake (modules/server/homelab/router/).
   options = {

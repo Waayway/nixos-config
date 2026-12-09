@@ -16,7 +16,11 @@
 
   tags = [ "tag:monitor" ];
 
-  fleet = true;
+  fleet = {
+    member = true;
+    role = "server";
+    location = "home";
+  };
 
   # Prometheus, Loki and Grafana (modules/server/monitoring/); every server's agent
   # reports here. Data on its own disk, mounted at /var/lib/monitoring.

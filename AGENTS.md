@@ -177,7 +177,7 @@ Rust builds are slow there (4 cores): minutes, not seconds.
 
 The fleet manager is its own flake, `github:Waayway/lodestar` (input
 `lodestar`; local clone `~/lodestar`). This repo only holds its values:
-`modules/common/lodestar/` (agent on `fleet = true` hosts) and `modules/server/lodestar/` (server defaults) and the
+`modules/common/lodestar/` (agent on `fleet.member` hosts) and `modules/server/lodestar/` (server defaults) and the
 nixos-manager host file. See `docs/lodestar.md` (where values live, enrolling a
 host, open items). Rust/frontend work, its dev shell, demo and VM test happen in
 the lodestar repo, not here; after a lodestar change, `nix flake update

@@ -29,13 +29,8 @@ let
 
   baseConfig = ../modules/system.nix;
 
-  # Lodestar membership (modules/common/lodestar/): `fleet = true;` in the host file; the
-  # channel defaults by folder (servers follow stable, workstations unstable).
-  fleet = {
-    member = machineOptions.fleet or false;
-    channel =
-      machineOptions.channel or (if machineOptions.category == "servers" then "stable" else "unstable");
-  };
+  # Lodestar membership, role and location (modules/common/lodestar/): `fleet` in the host file.
+  fleet = tools.fleetFrom { inherit name machineOptions; };
 
   extraArgs = {
     inherit fleet;

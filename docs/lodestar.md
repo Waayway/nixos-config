@@ -17,10 +17,10 @@ now its own flake. Usage, the CLI, options, the security model and development
   `inputs.lodestar.nixosModules.default` (agent + server) /
   `inputs.lodestar.darwinModules.default` (agent) on every host, next to
   opnix. They also build the `fleet` specialArg
-  (`{ member; channel; }`) from the host file.
-- `modules/common/lodestar/agent.nix`: on every host with `fleet = true`, enables
+  (`{ member; role; location; channel; }`, `tools/fleetFrom.nix`) from the host file.
+- `modules/common/lodestar/agent.nix`: on every host with `fleet.member`, enables
   `services.lodestar-agent` with `user` = the host's user, `channel` = the
-  host's channel, `managerHost = "nixos-manager"`,
+  host's channel, `role` and `location` (the dashboard's icon and tag), `managerHost = "nixos-manager"`,
   `repoUrl = "https://github.com/Waayway/nixos-config"`.
 - `modules/server/lodestar/server.nix` (NixOS only, active where
   `services.lodestar-server.enable`): `hosts` from
@@ -29,7 +29,7 @@ now its own flake. Usage, the CLI, options, the security model and development
   `allowedUsers = [ "Waayway@github" ]`,
   `allowedTags = [ "tag:nixos" "tag:personal" "tag:fleet" ]`; promote keeps the
   module default (`unstable` → `stable`).
-- `hosts/servers/nixos-manager.nix`: `fleet = true`, `services.lodestar-server`
+- `hosts/servers/nixos-manager.nix`: in the fleet, `services.lodestar-server`
   `enable` and `listenAddress = "100.92.102.84"` (its Tailscale IP).
 
 ## Branches and channels
@@ -43,7 +43,10 @@ now its own flake. Usage, the CLI, options, the security model and development
 
 ## Enrolling a host
 
-1. In its host file: `fleet = true;` (and `channel = ...` to override).
+1. In its host file: `fleet = { member = true; role = "server"; location = "home"; };` (`role` is
+   `"server"` or `"workstation"`, `location` is free-form, e.g. `"home"` or `"hetzner"`; both are
+   required of a member and show in the dashboard; add `channel = ...` to override the
+   default). `fleet = false;` keeps a host out. A bare `fleet = true;` fails the evaluation.
 2. Make sure `~/.flake` is a clean checkout of its channel branch with `origin`
    = `https://github.com/Waayway/nixos-config`.
 3. Switch it once by hand. It shows up in the dashboard once the server can
@@ -256,7 +259,7 @@ after nixos-manager is rebuilt (the server's links are computed from every host)
 2. Done (2026-10-27): nixos-manager is re-tagged `tag:nixos,tag:manager`. Advertising
    `tag:fleet` on enrolled Linux hosts is still open (Lodestar has no option for it
    yet; use `services.tailscale.extraUpFlags`).
-3. Enrol hephaestus (`fleet = true`); atlas, apollo and hermes are enrolled.
+3. Enrol hephaestus (done, `fleet.member`); atlas, apollo and hermes are enrolled.
 4. Migrate the VMs (template 9000 is built from `template/proxmox.nix` and
    boot-tested since 2026-10-13; see
    `docs/plans/2026-10-12-homelab-backup-plan.md`, phase 6).

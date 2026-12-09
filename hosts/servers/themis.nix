@@ -9,7 +9,11 @@
 
   tags = [ "tag:themis" ];
 
-  fleet = true;
+  fleet = {
+    member = true;
+    role = "server";
+    location = "hetzner";
+  };
 
   # Hetzner Cloud CX33 (4 vCPU shared, 8 GB RAM, 80 GB disk; the size is the Hetzner console's,
   # re-read it with `lsblk` and `free` on the installer): the box that serves the production

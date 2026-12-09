@@ -14,7 +14,7 @@ fair dealing (what you owe clients).
 ## What this change does, and what it does not
 
 Does: adds the host file `hosts/servers/themis.nix`. It is a plain Hetzner Cloud server
-with the same hardware block as hestia, in the fleet (`fleet = true`, `tag:themis`).
+with the same hardware block as hestia, in the fleet (`fleet = { member = true; role = "server"; location = "hetzner"; }`, `tag:themis`).
 
 Does not: serve anything. No Traefik, no Orakel, no backup job yet. They come in the next
 change, for one reason: the Orakel repositories are private. A flake input on a private

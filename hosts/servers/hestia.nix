@@ -9,7 +9,11 @@
 
   tags = [ "tag:hestia" ];
 
-  fleet = true;
+  fleet = {
+    member = true;
+    role = "server";
+    location = "hetzner";
+  };
 
   # Hetzner Cloud CX23 (2 vCPU shared, 4 GB RAM, 40 GB disk) — the app-hosting
   # platform node (docs/plans/2026-11-10-lodestar-hosting-platform-design.md).
