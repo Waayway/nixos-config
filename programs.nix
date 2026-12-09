@@ -107,6 +107,14 @@ in
     inherit (inputs.self) nixosConfigurations;
   };
 
+  # Evaluation check of the trusted forwarders of the public ingress and of Cloudflare's
+  # address ranges (tests/traefik-forwarded.nix).
+  checks.x86_64-linux.traefik-forwarded = import ./tests/traefik-forwarded.nix {
+    pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+    inherit lib tools;
+    inherit (inputs.self) nixosConfigurations;
+  };
+
   # VM test of Odoo and PostgreSQL (tests/hestia-odoo-vm.nix); needs KVM.
   checks.x86_64-linux.hestia-odoo-vm =
     inputs.nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest
