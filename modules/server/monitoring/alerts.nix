@@ -178,6 +178,15 @@ let
       keywords = null;
     }
     {
+      hc = "themis-backup";
+      name = "Backup (themis)";
+      # The same as hestia's: no rule, restic-themis.service pings it through the URL in
+      # 1Password `healthchecks-themis-backup` (hosts/servers/themis.nix).
+      timeout = 86400;
+      grace = 7200;
+      keywords = null;
+    }
+    {
       hc = "truenas";
       name = "TrueNAS alerts";
       # TrueNAS' Slack-type alert service sends one message per change

@@ -450,6 +450,7 @@ assert
   map (c: c.slug) syncChecks == (map (h: "homelab-${h}") hcs)
   ++ [
     "homelab-hestia-backup"
+    "homelab-themis-backup"
     "homelab-truenas"
   ];
 # hestia's backup check is pinged by the backup itself, so it has no rule and its timeout
@@ -457,12 +458,15 @@ assert
 assert !(lib.any (r: r.labels.hc == "hestia-backup") rules);
 assert (lib.findFirst (c: c.slug == "homelab-hestia-backup") null syncChecks).timeout >= 86400;
 assert (lib.findFirst (c: c.slug == "homelab-hestia-backup") null syncChecks).keywords == null;
+assert (lib.findFirst (c: c.slug == "homelab-themis-backup") null syncChecks).timeout >= 86400;
+assert (lib.findFirst (c: c.slug == "homelab-themis-backup") null syncChecks).keywords == null;
 assert lib.all (c: c.timeout == 31536000) (
   lib.filter (
     c:
     !(lib.elem c.slug [
       "homelab-watchdog"
       "homelab-hestia-backup"
+      "homelab-themis-backup"
     ])
   ) syncChecks
 );
