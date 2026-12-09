@@ -14,8 +14,9 @@
 #   - Cloudflare: Traefik trusts every one of its ranges at both public entrypoints, and the
 #     production backend's TRUSTED_PROXIES lists the same set (read from the real unit);
 #   - the backup: its own repository (a different folder, unit and password item than hestia's)
-#     on the same Storage Box hestia uses, backing up exactly what production keeps in
-#     /var/lib/orakel and nothing of staging's, as the user that owns the database; the
+#     on the same Storage Box hestia uses; restic reads the folder of the module's own hourly
+#     snapshots and the uploads (both taken from the module's units, so a path the module moves
+#     moves the backup with it), never a live database and nothing of staging's; the
 #     Healthchecks check its ping URL names is declared on the monitor;
 #   - the monitor probes every public path themis serves, scrapes it at an address no other host
 #     has, and reaches the same monitor hestia does;
@@ -90,23 +91,57 @@ let
   repo = restic.repos.${cfg.repository};
   production = themis.services.orakel;
   staging = themis.services.orakel.instances.staging;
-  covers =
-    c: dir:
-    lib.any (p: p == dir || lib.hasPrefix "${dir}/" p) (
-      c.hosting.backup.extraPaths ++ c.hosting.backup.paths ++ lib.attrValues c.hosting.backup.sqlite
-    );
-  backsUpOnlyProduction =
+
+  # What the module itself writes and serves for an instance, read from its real units: the
+  # folder its snapshot job is told to write to (the second argument after the script), and the
+  # live database and the uploads root its backend is told to use. restic must be given the
+  # first and the last, and must never be given the database.
+  unitOf = c: name: c.systemd.services.${name};
+  snapshotFolder =
+    c: unit: lib.elemAt (lib.splitString " " (unitOf c unit).serviceConfig.ExecStart) 2;
+  liveDatabase = c: unit: (unitOf c unit).environment.DB_PATH;
+  uploadsRoot = c: unit: (unitOf c unit).environment.UPLOADS_ROOT;
+  productionStores = c: [
+    (snapshotFolder c "orakel-backup")
+    (uploadsRoot c "orakel-backend")
+  ];
+  stagingStores =
     c:
-    lib.all (db: db == "${c.services.orakel.dataDir}/orakel.db") (
-      lib.attrValues c.hosting.backup.sqlite
-    )
-    && lib.elem "${c.services.orakel.dataDir}/uploads" c.hosting.backup.extraPaths
-    && covers c c.services.orakel.dataDir
-    && !(covers c c.services.orakel.instances.staging.dataDir)
-    # the raw database file is never in the file list: a WAL database copied as a file can be torn
-    && !(lib.any (db: lib.elem db c.hosting.backup.extraPaths) (
-      lib.attrValues c.hosting.backup.sqlite
-    ));
+    [
+      c.services.orakel.instances.staging.dataDir
+      (liveDatabase c "orakel-staging-backend")
+      (uploadsRoot c "orakel-staging-backend")
+    ]
+    ++ lib.optional (c.systemd.services ? orakel-staging-backup) (
+      snapshotFolder c "orakel-staging-backup"
+    );
+
+  resticPaths = c: c.backup.restic.repos.${c.hosting.backup.repository}.local.paths;
+  # `a` is `b` or holds it; `touches` either way round (a folder that holds the other's folder).
+  holds = a: b: a == b || lib.hasPrefix "${a}/" b;
+  touches = a: b: holds a b || holds b a;
+  # Every store of production is read, whole.
+  readsAllOfProduction =
+    c: lib.all (dir: lib.any (p: holds p dir) (resticPaths c)) (productionStores c);
+  readsAnyOfStaging = c: lib.any (dir: lib.any (p: touches p dir) (resticPaths c)) (stagingStores c);
+  # A live database is read through a path that is the file, a journal of it, or a folder that
+  # holds it; or through restic's own sqlite3 copy of it (`hosting.backup.sqlite`).
+  readsLiveDatabase =
+    c:
+    let
+      db = liveDatabase c "orakel-backend";
+    in
+    lib.any (
+      p:
+      holds p db
+      || lib.any (suffix: lib.hasSuffix suffix p) [
+        ".db"
+        ".db-wal"
+        ".db-shm"
+        ".db-journal"
+      ]
+    ) (resticPaths c)
+    || c.backup.restic.repos.${c.hosting.backup.repository}.local.sqlite != { };
 
   # `op://Homelab/healthchecks-themis-backup/url` -> the check `homelab-themis-backup`.
   checkOf =
@@ -235,23 +270,91 @@ assert lib.all
     "hostKey"
   ];
 
-# what it backs up is what production keeps, taken as the user that owns it, and none of staging's
-assert backsUpOnlyProduction themis;
-assert repo.local.sqlite == cfg.sqlite && repo.local.sqliteAsOwner;
+# what restic reads is what the module made for it: the folder of its hourly snapshots and the
+# uploads, never a live database and nothing of staging's. The snapshot job is on for production,
+# so that folder fills; staging has none.
+assert production.backup.enable && themis.systemd.timers ? orakel-backup;
+assert !staging.backup.enable && !(themis.systemd.services ? orakel-staging-backup);
+assert lib.length (lib.unique (productionStores themis)) == 2;
+assert readsAllOfProduction themis;
+assert !(readsAnyOfStaging themis);
+assert !(readsLiveDatabase themis);
+assert cfg.sqlite == { };
 assert repo.local.paths == cfg.paths ++ cfg.extraPaths;
-assert themis.users.users.${production.user}.isSystemUser;
 assert production.user != staging.user && production.dataDir != staging.dataDir;
+# twins: nothing given, one folder only, the other only, the strings of the old design
 assert
-  !(backsUpOnlyProduction (plus {
-    hosting.backup.extraPaths = [ staging.dataDir ];
-  }));
-assert
-  !(backsUpOnlyProduction (plus {
-    hosting.backup.sqlite.staging = "${staging.dataDir}/orakel.db";
-  }));
-assert
-  !(backsUpOnlyProduction (plus {
+  !(readsAllOfProduction (plus {
     hosting.backup.extraPaths = lib.mkForce [ ];
+  }));
+assert
+  !(readsAllOfProduction (plus {
+    hosting.backup.extraPaths = lib.mkForce [ (uploadsRoot themis "orakel-backend") ];
+  }));
+assert
+  !(readsAllOfProduction (plus {
+    hosting.backup.extraPaths = lib.mkForce [ (snapshotFolder themis "orakel-backup") ];
+  }));
+assert
+  !(readsAllOfProduction (plus {
+    hosting.backup.extraPaths = lib.mkForce [
+      "/var/lib/orakel/data/uploads"
+      "/var/lib/orakel/data"
+    ];
+  }));
+# twins: staging's data folder, its uploads, its snapshot folder once its snapshots are on
+assert readsAnyOfStaging (plus {
+  hosting.backup.extraPaths = [ staging.dataDir ];
+});
+assert readsAnyOfStaging (plus {
+  hosting.backup.extraPaths = [ (uploadsRoot themis "orakel-staging-backend") ];
+});
+assert
+  let
+    withSnapshots = plus { services.orakel.instances.staging.backup.enable = true; };
+  in
+  readsAnyOfStaging (plus {
+    services.orakel.instances.staging.backup.enable = true;
+    hosting.backup.extraPaths = [ (snapshotFolder withSnapshots "orakel-staging-backup") ];
+  });
+# twins: the folder that holds the live database, the file, its journal, restic's own copy of it
+assert readsLiveDatabase (plus {
+  hosting.backup.extraPaths = [ production.dataDir ];
+});
+assert readsLiveDatabase (plus {
+  hosting.backup.extraPaths = [ (liveDatabase themis "orakel-backend") ];
+});
+assert readsLiveDatabase (plus {
+  hosting.backup.extraPaths = [ "${liveDatabase themis "orakel-backend"}-wal" ];
+});
+assert readsLiveDatabase (plus {
+  hosting.backup.sqlite.orakel = liveDatabase themis "orakel-backend";
+});
+# the module's snapshots switched off leave nothing to read: the host refuses, instead of
+# backing up the uploads alone
+assert
+  !(passes (plus {
+    services.orakel.backup.enable = lib.mkForce false;
+  }));
+# a path the module moves moves the backup with it, and the strings of before no longer do
+assert
+  let
+    moved = plus {
+      systemd.services.orakel-backup.serviceConfig = {
+        StateDirectory = lib.mkForce "orakel-moved";
+        ExecStart = lib.mkForce "snapshot ${production.dataDir}/orakel.db /var/lib/orakel-moved 24 14";
+      };
+      systemd.services.orakel-backend.environment.UPLOADS_ROOT =
+        lib.mkForce "${production.dataDir}/files";
+    };
+  in
+  readsAllOfProduction moved
+  && lib.elem "/var/lib/orakel-moved" (resticPaths moved)
+  && lib.elem "${production.dataDir}/files" (resticPaths moved);
+assert
+  !(readsAllOfProduction (plus {
+    systemd.services.orakel-backup.serviceConfig.ExecStart =
+      lib.mkForce "snapshot ${production.dataDir}/orakel.db /var/lib/orakel-moved 24 14";
   }));
 
 # the check its ping URL names is declared on the monitor, and a backup whose check is not

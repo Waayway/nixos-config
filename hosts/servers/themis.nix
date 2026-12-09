@@ -80,12 +80,21 @@
     homelab.monitoring.address = "100.107.212.67"; # this host's own tailnet IP
     homelab.monitoring.serverAddress = "100.124.151.3"; # the monitor's tailnet IP
 
-    # Nightly restic of production's database and uploads (docs/hestia-restore.md has the
-    # runbook, the repository name aside). The Storage Box is the one hestia already uses
-    # (same sub-account, same key, same host key), with a repository of its own: the folder
-    # `restic/themis`, the unit `restic-themis`, the password item `restic-themis`. Staging
-    # is not backed up. Trade-off the owner chose: a stolen key from either of the two
-    # internet-facing hosts can delete the other's backups.
+    # Nightly restic of production's hourly database snapshots and its uploads
+    # (docs/orakel-restore.md has the runbook). restic never opens the live database: the
+    # Orakel module makes its own integrity-checked copy every hour, and restic reads that
+    # folder (the paths are in `config` below, read from the module's units). The Storage Box
+    # is the one hestia already uses (same sub-account, same key, same host key), with a
+    # repository of its own: the folder `restic/themis`, the unit `restic-themis`, the
+    # password item `restic-themis`. Staging is not backed up. Trade-off the owner chose: a
+    # stolen key from either of the two internet-facing hosts can delete the other's backups.
+    #
+    # Nightly, at `hosting.backup.onCalendar`'s default (03:30), on purpose. The hourly copies
+    # stay on this host (24 hourly and 14 daily are kept) and cover a bad deploy or a broken
+    # table; the off-host copy covers the loss of the host. Sending an hourly copy off-host
+    # would need an hourly tier in `pruneOpts` (it keeps daily, weekly and monthly only) and a
+    # longer Healthchecks timeout (the check expects one ping a day), so it is a decision for
+    # the owner, not a default.
     hosting.backup = {
       enable = true;
       repository = "themis";
@@ -95,14 +104,12 @@
         hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIICf9svRenC/PLKIL9nk6K/pxQgoiFC41wTNvoIncOxs";
       };
       healthchecksReference = "op://Homelab/healthchecks-themis-backup/url";
-      sqlite.orakel = "/var/lib/orakel/orakel.db";
-      sqliteAsOwner = true;
-      extraPaths = [ "/var/lib/orakel/uploads" ];
     };
   };
 
   config =
     {
+      config,
       inputs,
       lib,
       modulesPath,
@@ -121,6 +128,25 @@
       # edge addresses. Traefik believes the visitor's address in the forwarded headers only from
       # these, and the application is told to trust the same list (hosting.orakel).
       hosting.traefik.public.trustedForwarders = (tools.cloudflareRanges { }).all;
+
+      # What restic reads: the folder the module's snapshot job writes to and the uploads root
+      # the backend serves, both from the module's own units. The module has no option for
+      # either path, and writing the strings here would leave the backup empty, without an
+      # error, the day the module moves one. The live database is never read by restic (a
+      # copy of a WAL database made as a file can be torn); the snapshots are its copy.
+      hosting.backup.extraPaths = [
+        "/var/lib/${config.systemd.services.orakel-backup.serviceConfig.StateDirectory}"
+        config.systemd.services.orakel-backend.environment.UPLOADS_ROOT
+      ];
+      assertions = [
+        {
+          assertion = config.services.orakel.backup.enable;
+          message = ''
+            themis backs up the Orakel module's own hourly snapshots (services.orakel.backup.enable);
+            with them off, restic would have the uploads and no database.
+          '';
+        }
+      ];
 
       bootloader = "grub";
       boot.loader.grub.device = lib.mkForce "/dev/sda";
