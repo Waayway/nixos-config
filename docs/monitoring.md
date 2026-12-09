@@ -36,6 +36,13 @@ What watches the homelab, where it runs, and how to change it. Design:
   `docs/hestia-odoo-mail-owner-tasks.md` (`tag:monitor` to `tag:hestia` on 9100,
   `tag:hestia` to `tag:monitor` on 3100); until then the rules are rendered but nothing
   reaches hestia and nothing from hestia reaches the monitor.
+- **themis, the same way:** a Hetzner Cloud VM with no LAN. Its host file sets
+  `homelab.monitoring.address` (`100.107.212.67`, its own tailnet IP) and
+  `homelab.monitoring.serverAddress` (`100.124.151.3`, the monitor's), and
+  `homelab.monitoring.publicAddress` (its public IPv4, for the public probes). The grants
+  are `tag:monitor` to `tag:themis` on tcp:9100 and `tag:themis` to `tag:monitor` on
+  tcp:3100, owed by the owner (`docs/themis.md`, "Owner tasks"). Until then the rules are
+  rendered and nothing passes.
 - **On the monitor, for machines without an agent:**
   - Proxmox: prometheus-pve-exporter against `10.0.10.50:8006` as `monitoring@pve`
     (role `PVEAuditor`, token in 1Password `pve-monitoring-token`; certificate
@@ -51,7 +58,9 @@ What watches the homelab, where it runs, and how to change it. Design:
     without editing anything here. A redirect to the sign-in page counts as up.
   - Public sites: the same exporter (job `public`) probes `https://<host><path>` for every
     `probePaths` entry of every `hosting.traefik.public.sites` site in the flake
-    (`tools.publicSitesFrom`; hestia's Odoo portal, `docs/odoo.md`) by its public
+    (`tools.publicSitesFrom`; hestia's Odoo portal, `docs/odoo.md`; themis's two Orakel
+    sites, `https://hetorakeltheater.nl/api/health` and
+    `https://staging.hetorakeltheater.nl/api/health`, `docs/orakel-hosting.md`) by their public
     name, and records the certificate's expiry (`probe_ssl_earliest_cert_expiry`). The
     mail site adds one entry of its own once a webmail is configured (slice E3b):
     `/webmail/`, expecting 200 - everything else on that host still answers 403 and is
@@ -122,12 +131,14 @@ project also has the Raika Discord). Tested end to end on 2026-10-23: a failed u
 took the check down after ~6.5 minutes and back up 2 minutes after it was cleared. `healthchecks-sync` creates the checks through the API on every switch
 (read-write key in 1Password `healthchecks-api-key`; the free plan allows 20 checks).
 
-Two checks have **no rule** and are pinged by the thing they watch, because "it did not
-run at all" is not a metric: `homelab-truenas` (below) and `homelab-hestia-backup`, which
-hestia's nightly `restic-hestia` pings with `/start` and then its exit status and log
-(timeout a day plus two hours, ping URL in 1Password `healthchecks-hestia-backup`;
-`docs/hestia-restore.md`). That makes **18 synced checks of the 20** the free plan
-allows - worth a thought before adding another.
+Three checks have **no rule** and are pinged by the thing they watch, because "it did not
+run at all" is not a metric: `homelab-truenas` (below), `homelab-hestia-backup` and
+`homelab-themis-backup`. The last two are pinged by the nightly `restic-hestia` and
+`restic-themis` with `/start` and then their exit status and log (timeout a day plus two
+hours each, ping URLs in 1Password `healthchecks-hestia-backup` and
+`healthchecks-themis-backup`; `docs/hestia-restore.md`, `docs/orakel-restore.md`). That makes
+**19 synced checks of the 20** the free plan allows - one is left, so think before adding
+another.
 
 - **One check per rule, grouped per host:** if two machines trip the same rule, the
   check turns green when the first recovers although the second is still bad, until
@@ -152,7 +163,7 @@ allows - worth a thought before adding another.
 
 - **A new NixOS server** is monitored by being a server (`type = "server"`): it gets
   the agent, and the monitor scrapes it once both are applied. A server with no LAN
-  (not a Proxmox VM, like hestia) sets `homelab.monitoring.address` and
+  (not a Proxmox VM, like hestia and themis) sets `homelab.monitoring.address` and
   `homelab.monitoring.serverAddress` to Tailscale IPs instead of leaving them at their
   LAN defaults, plus the matching Tailscale grants (see hestia's entry above).
 - **A new exporter on a server:** run it, open nothing yourself, and declare
