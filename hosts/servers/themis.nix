@@ -48,12 +48,14 @@
     # scheduler, mail only to its allow-list.
     hosting.orakel = {
       enable = true;
+      # The mail account the site has always sent from (mail.host); the password is in the
+      # `env` field of the 1Password items.
       smtp = {
-        host = null;
-        user = null;
-        fromEmail = null;
-        # port = 587;
-        # fromName = "…";
+        host = "h57.mijn.host";
+        port = 587;
+        user = "noreply@hetorakeltheater.nl";
+        fromName = "Stichting Het Orakel Theater Producties";
+        fromEmail = "noreply@hetorakeltheater.nl";
       };
       production = {
         turnstileSiteKey = null;
