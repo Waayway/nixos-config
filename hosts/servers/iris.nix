@@ -16,7 +16,11 @@
 
   tags = [ "tag:iris" ];
 
-  fleet = true;
+  fleet = {
+    member = true;
+    role = "server";
+    location = "home";
+  };
 
   # Hermes Agent, a Discord bot with its dashboard at agent.vanwaaij.com
   # (modules/server/agent/, docs/agent.md). Not `hermes`: that's the Framework laptop.

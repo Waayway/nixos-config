@@ -16,7 +16,11 @@
 
   tags = [ "tag:manager" ];
 
-  fleet = true;
+  fleet = {
+    member = true;
+    role = "server";
+    location = "home";
+  };
 
   # No options: terminal/neovim are always on (no enable options declared).
   options = {

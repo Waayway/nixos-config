@@ -16,7 +16,11 @@
 
   tags = [ "tag:cache" ];
 
-  fleet = true;
+  fleet = {
+    member = true;
+    role = "server";
+    location = "home";
+  };
 
   # Lodestar's builder and the fleet's binary cache (modules/server/cache/); the cache
   # itself lives on a TrueNAS share mounted at /mnt/nix-cache.

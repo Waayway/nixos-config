@@ -16,7 +16,11 @@
 
   tags = [ "tag:prod" ];
 
-  fleet = true;
+  fleet = {
+    member = true;
+    role = "server";
+    location = "home";
+  };
 
   options = {
     hardware.profiles = [ "common-gpu-intel" ];

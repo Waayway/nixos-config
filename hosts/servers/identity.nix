@@ -16,7 +16,11 @@
 
   tags = [ "tag:identity" ];
 
-  fleet = true;
+  fleet = {
+    member = true;
+    role = "server";
+    location = "home";
+  };
 
   # Kanidm at id.vanwaaij.com (modules/server/identity/); online backups to TrueNAS
   # store/authentication, exported to this VM only (modules/server/truenas/homelab.nix).

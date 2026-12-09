@@ -8,7 +8,11 @@
   type = "framework13";
 
   # Managed by Lodestar (docs/lodestar.md); workstations follow `unstable`.
-  fleet = true;
+  fleet = {
+    member = true;
+    role = "workstation";
+    location = "home";
+  };
 
   options = {
     workstation.apps = {

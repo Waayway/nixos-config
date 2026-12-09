@@ -1,7 +1,8 @@
 # Lodestar agent (github:Waayway/lodestar, module imported in lib/mkSystem.nix and
-# lib/mkDarwin.nix) on every host whose host file says `fleet = true;`. The channel
-# comes from the host file (`channel = ...`), default by folder: servers stable,
-# workstations unstable. On the Macs the agent is signed with one shared certificate
+# lib/mkDarwin.nix) on every host whose host file says `fleet = { member = true; ... };`
+# (tools/fleetFrom.nix). The channel comes from the host file (`channel = ...`), default by
+# folder: servers stable, workstations unstable. `role` and `location` are the dashboard's
+# icon and tag. On the Macs the agent is signed with one shared certificate
 # (lodestar-agent-signing.pem); opnix fetches its private key, the 1Password document
 # "Lodestar Agent Signing Key" (Homelab). See docs/lodestar.md.
 {
@@ -18,7 +19,7 @@
         services.lodestar-agent = {
           enable = true;
           user = user.name;
-          inherit (fleet) channel;
+          inherit (fleet) channel role location;
           managerHost = "nixos-manager";
           repoUrl = "https://github.com/Waayway/nixos-config";
         };
