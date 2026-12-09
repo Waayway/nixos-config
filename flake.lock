@@ -503,6 +503,38 @@
         "type": "github"
       }
     },
+    "nixpkgs_5": {
+      "locked": {
+        "lastModified": 1794165970,
+        "narHash": "sha256-XuAV2cUwaod3Bt4XFVqiXz3v1w2ex16W6Sv4S7EWres=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "ac588ef1c914865dad517b337ea0eb9694a4021c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-26.05",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_6": {
+      "locked": {
+        "lastModified": 1794165970,
+        "narHash": "sha256-XuAV2cUwaod3Bt4XFVqiXz3v1w2ex16W6Sv4S7EWres=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "ac588ef1c914865dad517b337ea0eb9694a4021c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-26.05",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "nixvim": {
       "inputs": {
         "flake-parts": "flake-parts_2",
@@ -590,6 +622,48 @@
         "type": "github"
       }
     },
+    "orakel": {
+      "inputs": {
+        "nixpkgs": "nixpkgs_5"
+      },
+      "locked": {
+        "lastModified": 1796844278,
+        "narHash": "sha256-vp7vkXX6/8tRfeboc/FVoFiS2LURwZIJdKA5pBiD2ac=",
+        "ref": "rewrite",
+        "rev": "df169ebe4c093f72cce4e4458f1d33b92709bffc",
+        "revCount": 1536,
+        "submodules": true,
+        "type": "git",
+        "url": "ssh://git@github.com/vanWaaijProductions/orakel-theater"
+      },
+      "original": {
+        "ref": "rewrite",
+        "submodules": true,
+        "type": "git",
+        "url": "ssh://git@github.com/vanWaaijProductions/orakel-theater"
+      }
+    },
+    "orakel-staging": {
+      "inputs": {
+        "nixpkgs": "nixpkgs_6"
+      },
+      "locked": {
+        "lastModified": 1796844278,
+        "narHash": "sha256-vp7vkXX6/8tRfeboc/FVoFiS2LURwZIJdKA5pBiD2ac=",
+        "ref": "rewrite",
+        "rev": "df169ebe4c093f72cce4e4458f1d33b92709bffc",
+        "revCount": 1536,
+        "submodules": true,
+        "type": "git",
+        "url": "ssh://git@github.com/vanWaaijProductions/orakel-theater"
+      },
+      "original": {
+        "ref": "rewrite",
+        "submodules": true,
+        "type": "git",
+        "url": "ssh://git@github.com/vanWaaijProductions/orakel-theater"
+      }
+    },
     "pyproject-build-systems": {
       "inputs": {
         "nixpkgs": [
@@ -672,6 +746,8 @@
         "nixpkgs-unstable": "nixpkgs-unstable",
         "nixvim": "nixvim",
         "opnix": "opnix",
+        "orakel": "orakel",
+        "orakel-staging": "orakel-staging",
         "rofiThemeRepo": "rofiThemeRepo",
         "tidaluna": "tidaluna"
       }
