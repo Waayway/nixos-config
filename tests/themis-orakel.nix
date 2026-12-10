@@ -3,14 +3,19 @@
 # The module's own wiring (sites, secrets, staging, the closed production) is tests/hosting-orakel.nix;
 # this one is about the host file and the flake around it.
 #
-# themis as committed does not evaluate to a system until the owner's values are in (SMTP
-# account, Turnstile keys, e-mail allow-lists): that is by design. Every check that needs the
-# whole host runs on themis plus stand-in values, which live in this file and nowhere else.
+# themis evaluates as it is in the host file: the Turnstile site keys and the e-mail allow-lists
+# are lines of the `env` field of the vault items, not Nix values, so no stand-in is needed for
+# the host. The stand-ins in this file (which live here and nowhere else) are for the twin only:
+# the same host with the switch for that turned off.
 #
 # Relationships, each with a twin in which the same check must fail:
 #
-#   - the committed host stops for the owner's values and for nothing else, and with values it
-#     builds;
+#   - the committed host evaluates and gives no Turnstile key or allow-list in Nix; with the
+#     switch off it stops for exactly those and for nothing else, and with stand-in values it
+#     builds again;
+#   - the backend of each instance refuses to start without an allow-list while the instance is
+#     closed (staging always, production until `production.open`), read from the module's own
+#     option and from the backend's start script; with the switch off there is no such guard;
 #   - Cloudflare: Traefik trusts every one of its ranges at both public entrypoints, and the
 #     production backend's TRUSTED_PROXIES lists the same set (read from the real unit);
 #   - the backup: its own repository (a different folder, unit and password item than hestia's)
@@ -43,15 +48,10 @@ let
   passes = c: lib.all (a: a.assertion) c.assertions;
   extend = modules: (host.extendModules { inherit modules; }).config;
 
-  # Stand-ins for what only the owner can give. Not in the host file, by design; forced, so the
-  # check says the same whether the host file still has its markers or the real values.
+  # Stand-ins for the Turnstile keys and allow-lists, for the twin with the switch off. Not in the
+  # host file, by design; forced, so the check says the same whatever the host file holds.
   ownerValues = lib.mapAttrsRecursive (_: lib.mkForce) {
     hosting.orakel = {
-      smtp = {
-        host = "smtp.example.org";
-        user = "noreply@example.org";
-        fromEmail = "noreply@example.org";
-      };
       production = {
         turnstileSiteKey = "1x00000000000000000000AA";
         emailAllowlist = [ "tester@example.org" ];
@@ -62,13 +62,54 @@ let
       };
     };
   };
-  themis = extend [ ownerValues ];
-  plus =
-    m:
-    extend [
-      ownerValues
-      m
+  themis = committed;
+  plus = m: extend [ m ];
+  # The host with the switch off: the four values are demanded in Nix again.
+  switchOff = {
+    hosting.orakel.valuesInEnvironmentFile = lib.mkForce false;
+  };
+  withoutSwitch = plus switchOff;
+  withoutSwitchWithValues = extend [
+    switchOff
+    ownerValues
+  ];
+
+  # ---- the guard against a closed site without an allow-list --------------------------------
+  # The backend refuses to start without an allow-list exactly while the instance is closed (its
+  # scheduler is off); the guard is in the start script the unit runs, so a guarded unit starts
+  # another script than a plain one.
+  startOf = c: unit: c.systemd.services.${unit}.serviceConfig.ExecStart;
+  guardWhileClosed =
+    c:
+    lib.all (i: i.emailAllowlistRequired == !i.schedulerEnabled) (
+      [ c.services.orakel ]
+      ++ lib.attrValues (lib.filterAttrs (_: i: i.enable) c.services.orakel.instances)
+    );
+  # Does the unit's start script change when the guard is forced off? (`modules` is the variant
+  # of the host to look at.)
+  startsGuarded =
+    modules: unit: optionPath:
+    startOf (extend modules) unit
+    != startOf (extend (modules ++ [ (lib.setAttrByPath optionPath (lib.mkForce false)) ])) unit;
+  productionGuarded =
+    modules:
+    startsGuarded modules "orakel-backend" [
+      "services"
+      "orakel"
+      "emailAllowlistRequired"
     ];
+  stagingGuarded =
+    modules:
+    startsGuarded modules "orakel-staging-backend" [
+      "services"
+      "orakel"
+      "instances"
+      "staging"
+      "emailAllowlistRequired"
+    ];
+  openProduction = {
+    hosting.orakel.production.open = true;
+  };
 
   # ---- Traefik and the application agree on who is a proxy --------------------------------
   traefikTrusted =
@@ -208,16 +249,63 @@ let
     modules = [ inputs.orakel.nixosModules.default ];
   };
 in
-# the committed host stops for the owner's values and for nothing else, and with them it builds
+# the committed host evaluates as it is, and gives no Turnstile key or allow-list in Nix: they
+# are lines of the vault items' env field
 assert committed.hosting.orakel.enable;
-assert !(passes committed);
-assert ok (map (a: a.assertion) committed.assertions);
+assert committed.hosting.orakel.valuesInEnvironmentFile;
+assert passes committed;
+assert ok committed.system.build.toplevel.drvPath;
+assert lib.all (i: i.turnstileSiteKey == null && i.emailAllowlist == [ ]) [
+  committed.hosting.orakel.production
+  committed.hosting.orakel.staging
+];
+assert lib.all
+  (
+    u:
+    !(
+      committed.systemd.services.${u}.environment ? TURNSTILE_SITE_KEY
+      || committed.systemd.services.${u}.environment ? EMAIL_ALLOWLIST
+    )
+  )
+  [
+    "orakel-backend"
+    "orakel-staging-backend"
+  ];
+# twin: with the switch off the same host stops for exactly those four values and for nothing
+# else, it does not build, and with stand-in values it passes and builds again
+assert !(passes withoutSwitch);
+assert ok (map (a: a.assertion) withoutSwitch.assertions);
 assert lib.all (
   a: a.assertion || lib.hasInfix "only the owner can give" a.message
-) committed.assertions;
-assert passes themis;
-assert ok themis.system.build.toplevel.drvPath;
-assert !(ok committed.system.build.toplevel.drvPath);
+) withoutSwitch.assertions;
+assert !(ok withoutSwitch.system.build.toplevel.drvPath);
+assert passes withoutSwitchWithValues;
+assert ok withoutSwitchWithValues.system.build.toplevel.drvPath;
+assert withoutSwitchWithValues.systemd.services.orakel-backend.environment.TURNSTILE_SITE_KEY != "";
+assert
+  withoutSwitchWithValues.systemd.services.orakel-staging-backend.environment.EMAIL_ALLOWLIST != "";
+
+# the backend refuses to start without an allow-list while closed: staging always, production
+# until it is open (the host file leaves it closed). Twins: opening production lifts the guard
+# of production only; with the switch off nothing is guarded.
+assert !committed.hosting.orakel.production.open;
+assert guardWhileClosed committed;
+assert productionGuarded [ ];
+assert stagingGuarded [ ];
+assert guardWhileClosed (plus openProduction);
+assert !(productionGuarded [ openProduction ]);
+assert stagingGuarded [ openProduction ];
+assert !(guardWhileClosed withoutSwitchWithValues);
+assert
+  !(productionGuarded [
+    switchOff
+    ownerValues
+  ]);
+assert
+  !(stagingGuarded [
+    switchOff
+    ownerValues
+  ]);
 
 # Cloudflare is trusted by Traefik at both public entrypoints and by the application, and by the
 # same set: a range dropped on one side only is what the checks below refuse

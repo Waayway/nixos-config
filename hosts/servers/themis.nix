@@ -41,13 +41,14 @@
       };
     };
 
-    # ---- values only the owner can give ----------------------------------------------------
-    # None of these has a default, and none is guessed: while one is `null` or empty,
-    # evaluating this host stops with a message that names it (the application refuses to
-    # start production without them). Production stays closed until `production.open`: no
-    # scheduler, mail only to its allow-list.
     hosting.orakel = {
       enable = true;
+      # The Turnstile site keys and the e-mail allow-lists are lines of the `env` field of the
+      # vault items `orakel-production` and `orakel-staging` (`TURNSTILE_SITE_KEY`,
+      # `EMAIL_ALLOWLIST`), not Nix values. Until `production.open` the backend refuses to
+      # start without an allow-list (docs/orakel-hosting.md).
+      valuesInEnvironmentFile = true;
+      # production.open = true;  # the one edit that opens the site
       # The mail account the site has always sent from (mail.host); the password is in the
       # `env` field of the 1Password items.
       smtp = {
@@ -57,17 +58,7 @@
         fromName = "Stichting Het Orakel Theater Producties";
         fromEmail = "noreply@hetorakeltheater.nl";
       };
-      production = {
-        turnstileSiteKey = null;
-        emailAllowlist = [ ];
-        # open = true;  # the one edit that opens the site
-      };
-      staging = {
-        turnstileSiteKey = null;
-        emailAllowlist = [ ];
-      };
     };
-    # ----------------------------------------------------------------------------------------
 
     # The public IPv4 Hetzner gave this server (read from the host itself on 2026-12-09).
     # There is no public IPv6 in use.
