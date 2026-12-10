@@ -129,6 +129,13 @@ in
     inherit (inputs.self) nixosConfigurations;
   };
 
+  # Evaluation check of Uptime Kuma on hestia and the monitor (tests/monitoring-kuma.nix).
+  checks.x86_64-linux.monitoring-kuma = import ./tests/monitoring-kuma.nix {
+    pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+    inherit lib;
+    inherit (inputs.self) nixosConfigurations;
+  };
+
   # VM test of Odoo and PostgreSQL (tests/hestia-odoo-vm.nix); needs KVM.
   checks.x86_64-linux.hestia-odoo-vm =
     inputs.nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest

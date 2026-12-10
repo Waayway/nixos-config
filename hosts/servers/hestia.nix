@@ -33,6 +33,9 @@
       # Smoke test for the tailnet path (Service -> Traefik -> backend); drop once a
       # real app is routed.
       routes.whoami.backend = "http://127.0.0.1:8000";
+      # Uptime Kuma's UI (homelab.monitoring.kuma.enable below), on the module's own
+      # loopback default - published as svc:hestia-kuma the same way whoami is.
+      routes.kuma.backend = "http://127.0.0.1:3001";
       # The internet-facing side, for odoo.vanwaaijproductions.com: ports 80 and 443
       # and a Let's Encrypt certificate per site over HTTP-01. The DNS A record has
       # to exist before the first start, or ACME keeps failing
@@ -98,6 +101,11 @@
     homelab.monitoring.address = "100.122.177.35"; # hestia's own tailnet IP
     homelab.monitoring.serverAddress = "100.124.151.3"; # the monitor's tailnet IP
 
+    # Uptime Kuma (docs/uptime-kuma.md): the homelab's primary instance. Its UI is the
+    # `routes.kuma` entry above; its database and upload folder ride along in the
+    # restic job below.
+    homelab.monitoring.kuma.enable = true;
+
     # Nightly restic of the Odoo and Stalwart databases, Odoo's filestore and the DKIM
     # key, to a Hetzner Storage Box sub-account of this host's own (sub3) - never the
     # homelab's (sub2): docs/hestia-restore.md. The host key is the Storage Box server's
@@ -116,7 +124,18 @@
     # (here). Remove both, and delete /var/lib/orakel, when the site moves back.
     hosting.backup.sqlite.orakel = "/var/lib/orakel/data/orakel.db";
     hosting.backup.sqliteAsOwner = true;
-    hosting.backup.extraPaths = [ "/var/lib/orakel/data/uploads" ];
+
+    # Uptime Kuma's whole state (monitors, push tokens, notification config, status
+    # pages, history) is this one SQLite file, under WAL while the service runs -
+    # `.backup` as the file's owner (sqliteAsOwner above) is what a WAL database
+    # behind DynamicUser needs. The upload folder's path is confirmed from the
+    # 2.5.5 store path's server/database.js (`Database.uploadDir = path.join(DATA_DIR,
+    # "upload/")`), not guessed.
+    hosting.backup.sqlite.kuma = "/var/lib/uptime-kuma/kuma.db";
+    hosting.backup.extraPaths = [
+      "/var/lib/orakel/data/uploads"
+      "/var/lib/uptime-kuma/upload"
+    ];
   };
 
   config =

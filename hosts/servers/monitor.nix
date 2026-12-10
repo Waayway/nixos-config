@@ -26,6 +26,10 @@
   # reports here. Data on its own disk, mounted at /var/lib/monitoring.
   options = {
     homelab.monitoring.server.enable = true;
+
+    # A small cross-watch Uptime Kuma, routed through the router only
+    # (modules/server/monitoring/kuma-monitor.nix): docs/uptime-kuma.md.
+    homelab.monitoring.kuma.enable = true;
   };
 
   config = { ... }: { };
