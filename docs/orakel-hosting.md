@@ -22,7 +22,7 @@ frontend (Next.js). Nothing but Traefik listens on a public address.
 | Hourly snapshots of the database | `orakel-backup.timer` into `/var/lib/orakel-backup` | none |
 | Mollie key | live | test (`allowTestPaymentKey`) |
 | Scheduler | off until `production.open` | always off |
-| E-mail | only `production.emailAllowlist` until `production.open` | only `staging.emailAllowlist`, always |
+| E-mail | only the `EMAIL_ALLOWLIST` of its `env` field until `production.open`; the backend does not start without one | only the `EMAIL_ALLOWLIST` of its `env` field, always; the backend does not start without one |
 | Program built from | the `orakel` flake input | the `orakel-staging` flake input |
 | Control | `orakel-ctl`, `orakel-restore` | `orakel-ctl-staging`, `orakel-restore-staging` |
 
@@ -82,10 +82,10 @@ The item and field names are the `vault` table at the top of
 
 | Item | Field | What | Read by |
 |---|---|---|---|
-| `orakel-production` | `env` | `SECRET_KEY`, `SMTP_PASSWORD`, `TURNSTILE_SECRET` as `KEY=VALUE` lines | `orakel-backend` |
+| `orakel-production` | `env` | `SECRET_KEY`, `SMTP_PASSWORD`, `TURNSTILE_SECRET`, `TURNSTILE_SITE_KEY`, `EMAIL_ALLOWLIST` as `KEY=VALUE` lines (next section) | `orakel-backend` |
 | `orakel-production` | `mollie-api-key` | The live Mollie key | `orakel-backend` |
 | `orakel-production` | `revalidate-secret` | 64 hex characters (the module refuses fewer than 32) | `orakel-backend`, `orakel-frontend` |
-| `orakel-staging` | `env` | Same lines, staging's own values | `orakel-staging-backend` |
+| `orakel-staging` | `env` | The same five lines, staging's own values | `orakel-staging-backend` |
 | `orakel-staging` | `mollie-api-key` | A Mollie **test** key | `orakel-staging-backend` |
 | `orakel-staging` | `revalidate-secret` | 64 hex characters | `orakel-staging-backend`, `orakel-staging-frontend` |
 | `orakel-staging` | `htpasswd` | Users and password hashes for the staging site | Traefik |
@@ -96,20 +96,45 @@ The item and field names are the `vault` table at the top of
 A change in 1Password reaches the host at the next switch and restarts the units that read
 it. A new item name needs the matching edit in the `vault` table.
 
-## Values only the owner can give
+## What the env field holds
 
-The marked block `# ---- values only the owner can give ----` in `hosts/servers/themis.nix`.
-None of them has a default and none is guessed. While one is `null` or empty, evaluating
-themis stops with a message that names it, because the application refuses to start
-production without them. This is on purpose: `nix flake check` reports themis as failing
-until the block is filled.
+The owner keeps the Turnstile site keys and the e-mail allow-lists in the `env` field of
+the two vault items, with the secrets, not in this repo. Nix cannot read that file, so
+`hosting.orakel.valuesInEnvironmentFile = true` in `hosts/servers/themis.nix` tells the
+module so: evaluation no longer asks for them, and `nix flake check` has no failure for
+themis because of them. Each is a `KEY=VALUE` line, one per line:
 
-| Option | Needed for |
+| Item | Lines in `env` |
 |---|---|
-| `smtp.host`, `smtp.user`, `smtp.fromEmail` (and `port`, `fromName`) | The mail account the site sends from. Filled in: the account the site has always used. The password is in the `env` field of both 1Password items. |
-| `production.turnstileSiteKey`, `staging.turnstileSiteKey` | The captcha's public key, one per name. **Not set yet.** |
-| `production.emailAllowlist` | The addresses production may mail until it is opened. **Not set yet.** |
-| `staging.emailAllowlist` | The addresses staging may mail, always. **Not set yet.** |
+| `orakel-production` | `SECRET_KEY` (the old server's key, never rotated), `SMTP_PASSWORD`, `TURNSTILE_SECRET`, `TURNSTILE_SITE_KEY`, `EMAIL_ALLOWLIST` |
+| `orakel-staging` | The same five names, staging's own values (its own `SECRET_KEY`, its own Turnstile pair for `staging.hetorakeltheater.nl`, its own allow-list) |
+
+`EMAIL_ALLOWLIST` is a comma-separated list of addresses (`a@example.org,b@example.org`).
+The mail account itself (`smtp.host`, `smtp.user`, `smtp.fromEmail`, `port`, `fromName`)
+stays a Nix value in the host file: it is filled in, and it is the account the site has
+always sent from.
+
+**What the backend does without an allow-list.** A site that is not open must never mail
+real visitors, and Nix cannot see whether the file has the line. So the module sets
+`emailAllowlistRequired` for staging always and for production while `production.open` is
+false, and the backend's start script checks `EMAIL_ALLOWLIST` after systemd has loaded the
+file: empty, missing or only commas and spaces, and the unit stops before the program starts,
+with a message in the journal that names the variable and never prints a value
+(`journalctl -u orakel-backend -e`, `-u orakel-staging-backend`). The site is then down, and
+the monitor's probe raises the `public-site` alert. Put the line in the field and switch
+again: 1Password's change reaches the host at the next switch and restarts the unit.
+Nothing is mailed while the unit does not run.
+
+If the same value is also set as a Nix option (`production.emailAllowlist`,
+`staging.emailAllowlist`, the two `turnstileSiteKey`), that is allowed: the line in the file
+wins over it. Set in Nix, the addresses would sit in this public repository and in the world-readable store; leave them out.
+
+| Switch | `valuesInEnvironmentFile = true` | `false` (the module's default) |
+|---|---|---|
+| The four values | Optional in Nix; only the file matters | Demanded in Nix: evaluation stops until they are set |
+| Backend without an allow-list | Refuses to start: staging always, production until it is open | Starts (the Nix list, if any, is the only limit) |
+
+The mail account stays demanded either way.
 
 ## Promote production
 
@@ -152,21 +177,35 @@ snapshot first.
 
 ## Opening the site later
 
-Until the owner opens the site, production runs closed: the scheduler is off and the
-site mails only `production.emailAllowlist`. Opening it is one edit in the host file:
+Until the owner opens the site, production runs closed: the scheduler is off, the site
+mails only the addresses in the `EMAIL_ALLOWLIST` line of `orakel-production`'s `env`
+field, and the backend does not start without that line. Opening it is one edit in the host
+file and one in the vault item:
 
 ```nix
 hosting.orakel.production.open = true;
 ```
 
-It turns the scheduler on and drops the allow-list (the assertion that demands one stops
-asking for it). Nothing else changes. Before you do this:
+1. Edit `hosts/servers/themis.nix` as above. It turns the scheduler on, drops a Nix
+   allow-list if there is one, and stops guarding production's start (an open site needs no
+   list). Staging stays closed and guarded.
+2. Remove the `EMAIL_ALLOWLIST` line from the `env` field of `orakel-production` (or leave
+   `EMAIL_ALLOWLIST=` empty). **The line is not dropped by the edit in the host file**: the
+   backend reads it from the file, so a production that is open with the line still in the
+   field would keep mailing only that list. Leave staging's line alone.
+3. Commit, promote, apply. Opnix writes the new field and the unit restarts, so both edits
+   take effect together; apply them in one switch.
+
+Before you do this:
 
 - The scheduler's first run can do real work: old reservations expire, reminder e-mails go
   out, and personal data past its retention is anonymised for good. Read the Orakel
   repository's cut-over runbook (`docs/plans/cutover-runbook.md`) first.
 - The owner says yes.
 - A fresh snapshot exists (`sudo systemctl start orakel-backup`).
+
+To close the site again, undo both: `open = false` and the `EMAIL_ALLOWLIST` line back in
+the field. With `open = false` and no line the backend does not start.
 
 ## Where to look
 

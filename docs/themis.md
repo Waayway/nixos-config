@@ -27,9 +27,10 @@ repository must be readable by **every** server before a commit with that input 
 (`modules/server/secrets/github.nix`, the `github-readonly` item). Apply that to every server
 first, then promote.
 
-The host does not evaluate until the owner's values are in (SMTP account is in; the two
-Turnstile keys and the two e-mail allow-lists are not). That is on purpose and the list is in
-`docs/orakel-hosting.md`, "Values only the owner can give".
+The host evaluates and builds as it is. The two Turnstile site keys and the two e-mail
+allow-lists are not Nix values: they are lines of the `env` field of the two Orakel vault
+items, and the backend refuses to start without an allow-list until `production.open`
+(`docs/orakel-hosting.md`, "What the env field holds").
 
 Until themis serves the site, the current Orakel keeps running on hestia
 (`docs/orakel-hestia-temporary.md`).
@@ -55,16 +56,16 @@ Cloudflare or 1Password.
 | After enrolment | Delete the old `primary-server` device in the Tailscale admin console. |
 | After enrolment | The monitor's grants (`docs/monitoring.md`, "Adding something"): `tag:monitor` to `tag:themis` on tcp:9100 and `tag:themis` to `tag:monitor` on tcp:3100. The host file already has both tailnet addresses; until the grants exist, nothing passes. |
 | Before promoting | `github-readonly` applied to every server (above). |
-| Before the first start | The 1Password items of `docs/orakel-hosting.md`: `orakel-production`, `orakel-staging`, `restic-themis`. The Storage Box needs nothing new: themis uses hestia's sub-account and key, with its own repository (the trade-off is written in `hosts/servers/themis.nix`). |
-| Before the first start | The values of the marked block in `hosts/servers/themis.nix`: both Turnstile site keys and both e-mail allow-lists. |
+| Before the first start | The 1Password items of `docs/orakel-hosting.md`: `orakel-production`, `orakel-staging` (their `env` field holds the Turnstile site key and the e-mail allow-list next to the secrets; without an allow-list the backend does not start), `restic-themis`. The Storage Box needs nothing new: themis uses hestia's sub-account and key, with its own repository (the trade-off is written in `hosts/servers/themis.nix`). |
 | Before the first start | Cloudflare: both names proxied, "Full (strict)", nothing redirecting `/.well-known/acme-challenge/` (`docs/orakel-hosting.md`). The A records have to exist before Traefik starts. |
 | After the first apply | Create `healthchecks-themis-backup` in 1Password (`url` = the check's ping URL). The monitor creates the check `homelab-themis-backup` on its next apply. Then run the drill of `docs/orakel-restore.md` once. |
-| Later | `hosting.orakel.production.open = true` opens the site (`docs/orakel-hosting.md`). |
+| Later | `hosting.orakel.production.open = true` opens the site, and the `EMAIL_ALLOWLIST` line leaves production's `env` field (`docs/orakel-hosting.md`, "Opening the site later"). |
 
 ## Install
 
-Follow the skill steps, not a copy of hestia's history. The flake builds themis only once
-the owner's values are in (above), so fill them in before step 4. In short:
+Follow the skill steps, not a copy of hestia's history. The flake builds themis as it is
+(step 4 needs nothing from the owner); the Orakel units start once the 1Password items
+exist with their `env` lines. In short:
 
 1. Merge the change into `unstable` and promote it to `stable`
    (`git log origin/stable..origin/unstable` lists what ships).
