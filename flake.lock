@@ -627,11 +627,11 @@
         "nixpkgs": "nixpkgs_5"
       },
       "locked": {
-        "lastModified": 1796852362,
-        "narHash": "sha256-YApW2ma1pFSvYgbUwb9cQZ/3obsayGLHdek0jJvG3ZA=",
+        "lastModified": 1796892453,
+        "narHash": "sha256-den5kj6rxP5hZyWhCPWByQhF+f7KswsY2fY/tCtFLBM=",
         "ref": "rewrite",
-        "rev": "b74ed245f0d8ed8d5e9ee6c15f1588f9abaced7e",
-        "revCount": 1557,
+        "rev": "bfd32aa440c98812a034727bc4ce54ec500a9df5",
+        "revCount": 1562,
         "submodules": true,
         "type": "git",
         "url": "ssh://git@github.com/vanWaaijProductions/orakel-theater"
@@ -648,11 +648,11 @@
         "nixpkgs": "nixpkgs_6"
       },
       "locked": {
-        "lastModified": 1796852362,
-        "narHash": "sha256-YApW2ma1pFSvYgbUwb9cQZ/3obsayGLHdek0jJvG3ZA=",
+        "lastModified": 1796892453,
+        "narHash": "sha256-den5kj6rxP5hZyWhCPWByQhF+f7KswsY2fY/tCtFLBM=",
         "ref": "rewrite",
-        "rev": "b74ed245f0d8ed8d5e9ee6c15f1588f9abaced7e",
-        "revCount": 1557,
+        "rev": "bfd32aa440c98812a034727bc4ce54ec500a9df5",
+        "revCount": 1562,
         "submodules": true,
         "type": "git",
         "url": "ssh://git@github.com/vanWaaijProductions/orakel-theater"
