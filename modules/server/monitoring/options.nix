@@ -74,5 +74,15 @@
       default = false;
       description = "Whether this host is the monitor VM (Prometheus, Loki, Grafana).";
     };
+    kuma.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Whether this host runs Uptime Kuma (services.uptime-kuma,
+        modules/server/monitoring/kuma.nix), listening on the module's own
+        127.0.0.1:3001 default. Exposes nothing by itself - the host that turns this
+        on also wires its own route and, for hestia, a backup entry.
+      '';
+    };
   };
 }
