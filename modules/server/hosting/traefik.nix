@@ -22,12 +22,17 @@
 #     the node itself still reaches them, with the allow-list's own holes at a higher
 #     priority still; plus optional `responseHeaders` for an app (like Stalwart's
 #     `Application` mechanism) that sends none of its own;
+#   - `public.trustedForwarders` (CIDR ranges, none by default): the peers whose
+#     `X-Forwarded-*` headers both public entrypoints believe. A site behind Cloudflare's
+#     proxy lists Cloudflare's ranges (`tools.cloudflareRanges`), so the app sees the
+#     visitor's address instead of an edge address that every visitor would share;
 #   - those routers live in `01-public-routes.toml` in the watched directory, next to the
 #     tailnet ones, which stay as they are.
 {
   config,
   lib,
   pkgs,
+  tools,
   hostPlatform,
   ...
 }:
@@ -225,6 +230,12 @@ let
     // lib.optionalAttrs (publicMiddlewares != { }) { middlewares = publicMiddlewares; };
   };
 
+  # Forwarded headers are believed only from these peers; with none listed (the default) the
+  # key is left out altogether and the rendered file is what it always was.
+  forwardedHeaders = lib.optionalAttrs (pub.trustedForwarders != [ ]) {
+    forwardedHeaders.trustedIPs = pub.trustedForwarders;
+  };
+
   siteType = lib.types.submodule (
     { name, ... }:
     {
@@ -381,6 +392,20 @@ lib.optionalAttrs hostPlatform.isLinux {
         };
       };
 
+      trustedForwarders = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = lib.literalExpression "(tools.cloudflareRanges { }).all";
+        description = ''
+          CIDR ranges of the proxies in front of this host (`forwardedHeaders.trustedIPs` of
+          both public entrypoints). Traefik keeps the `X-Forwarded-*` headers of a request
+          from one of these peers and replaces them for everyone else. Empty (the default):
+          trust nobody, so the app is told the peer's own address. Behind Cloudflare, list its
+          published ranges (`tools/cloudflareRanges.nix`), or every visitor reaches the app as
+          one of Cloudflare's addresses and shares one rate-limit bucket.
+        '';
+      };
+
       sites = lib.mkOption {
         type = lib.types.attrsOf siteType;
         default = { };
@@ -415,7 +440,7 @@ lib.optionalAttrs hostPlatform.isLinux {
               // lib.optionalAttrs pub.enable {
                 # Forwarded headers from the internet are not trusted (Traefik's default): it
                 # sets X-Forwarded-For/X-Real-Ip from the client's address itself, which the
-                # apps' rate limiters key on.
+                # apps' rate limiters key on. Only `public.trustedForwarders` are believed.
                 web = {
                   address = ":80";
                   http.redirections.entryPoint = {
@@ -423,11 +448,13 @@ lib.optionalAttrs hostPlatform.isLinux {
                     scheme = "https";
                     permanent = true;
                   };
-                };
+                }
+                // forwardedHeaders;
                 websecure = {
                   address = ":443";
                   http.tls.certResolver = resolver;
-                };
+                }
+                // forwardedHeaders;
               };
               providers.file = {
                 directory = dynamicDir;
@@ -473,6 +500,13 @@ lib.optionalAttrs hostPlatform.isLinux {
           {
             assertion = lib.all (s: s.basicAuth.exemptPaths == [ ] || hasAuth s) (lib.attrValues pub.sites);
             message = "hosting.traefik.public.sites: exemptPaths without basicAuth.usersReference mean nothing.";
+          }
+          {
+            assertion = lib.all tools.isCidr pub.trustedForwarders;
+            message = ''
+              hosting.traefik.public.trustedForwarders must be CIDR ranges (203.0.113.0/24, 2001:db8::/32);
+              not a range: ${toString (lib.filter (s: !tools.isCidr s) pub.trustedForwarders)}
+            '';
           }
         ];
 

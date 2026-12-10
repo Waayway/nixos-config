@@ -324,7 +324,8 @@ lib.optionalAttrs hostPlatform.isLinux {
           local = {
             paths = cfg.paths ++ cfg.extraPaths;
             inherit (cfg) sqlite sqliteAsOwner;
-            inherit prepare;
+            # Nothing to dump on a host without databases (and no PostgreSQL to dump them with).
+            prepare = if cfg.databases == [ ] then null else prepare;
           };
           timerConfig.OnCalendar = cfg.onCalendar;
           inherit (cfg) pruneOpts;

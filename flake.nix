@@ -77,6 +77,20 @@
       url = "github:nix-community/nixos-generators";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    # Orakel Theater (modules/server/hosting/orakel.nix), imported by themis only. A private
+    # repository, written as git+ssh: the servers' git rewrites that to https with the
+    # read-only token (modules/server/secrets/github.nix), workstations use their ssh keys.
+    # Every server must have that token before a commit with these inputs is promoted. No
+    # `inputs.nixpkgs.follows`: themis then builds the store paths the Orakel flake's own
+    # checks built and tested.
+    #
+    # `orakel` is the production pin: its NixOS module and its packages. `orakel-staging`
+    # follows the branch the next release is developed on and only supplies the staging
+    # instance's packages. Both name the same branch now; `nix flake update orakel-staging`
+    # moves staging alone, production moves with `nix flake update orakel`.
+    orakel.url = "git+ssh://git@github.com/vanWaaijProductions/orakel-theater?ref=rewrite&submodules=1";
+    orakel-staging.url = "git+ssh://git@github.com/vanWaaijProductions/orakel-theater?ref=rewrite&submodules=1";
   };
 
   # Machines live in systems.nix, our own programs (packages) in programs.nix.
