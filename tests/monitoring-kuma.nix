@@ -81,10 +81,10 @@ let
 
   # ---- the monitor: on, routed like Grafana, reachable from the router only ------------------
   fw = monitor.networking.firewall;
+  kumaLines = lib.filter (l: has "--dport 3001" l) (lib.splitString "\n" fw.extraCommands);
   routerOnly =
-    has "-s 10.0.10.110" fw.extraCommands
-    && has "--dport 3001" fw.extraCommands
-    && !(has "-s 10.0.10.170" fw.extraCommands)
+    kumaLines != [ ]
+    && lib.all (l: has "-s 10.0.10.110" l && !(has "-s 10.0.10.170" l)) kumaLines
     && !(lib.elem 3001 fw.allowedTCPPorts);
   monitorRoute = c: c.homelab.routes."kuma-monitor" or null;
   monitorRouted =
