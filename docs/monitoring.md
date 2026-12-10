@@ -159,6 +159,34 @@ another.
   https://hc-ping.com/<ping key>/homelab-truenas`, the ping key is in 1Password
   `healthchecks-ping-key`; a body without a keyword is ignored).
 
+## Uptime Kuma
+
+Two small instances (`homelab.monitoring.kuma.enable`,
+`modules/server/monitoring/kuma.nix`, `services.uptime-kuma` from nixpkgs), each with its
+own login - Kuma has no OIDC. **hestia** runs the primary one; **the monitor** runs a
+second, small one whose only job is to watch hestia's and be watched back, so each side
+pages through its own Discord webhook independently if the other goes quiet.
+
+- **hestia's UI**: `https://hestia-kuma.tail41ca60.ts.net/` (Tailscale Service
+  `svc:hestia-kuma`, `hosting.traefik.routes.kuma.backend` - the same mechanism as the
+  `whoami` smoke test on the same host).
+- **The monitor's UI**: `https://kuma-monitor.vanwaaij.com` (the router's
+  `homelab.routes.kuma-monitor`, the same mechanism as Grafana's route), its backend
+  firewalled to the router's own address only.
+- **Monitors are created by hand**, in each instance's own UI: Kuma 2.x has no usable
+  management API (v1's JSON import/export was removed in v2), so nothing in this repo
+  creates a monitor, the Discord notification provider, or either instance's first admin
+  user - see `docs/uptime-kuma.md` for the checklist.
+- **Backup and restore**: hestia's database (`/var/lib/uptime-kuma/kuma.db`, SQLite under
+  WAL) and its upload folder ride along in hestia's existing restic job
+  (`hosting.backup.sqlite.kuma`, `hosting.backup.extraPaths`,
+  `hosts/servers/hestia.nix`) - copied out with `sqlite3 .backup` as the file's own
+  owner before each run, the same way the temporary Orakel database is. Restore: stop
+  `uptime-kuma.service`, put the restored `kuma.db` (and `upload/`) back under
+  `/var/lib/uptime-kuma/`, start it again and log in - every monitor, push token and the
+  Discord provider come back with the file. The monitor's small instance is not backed
+  up (two monitors, minutes to recreate by hand) and runs no restic today.
+
 ## Adding something
 
 - **A new NixOS server** is monitored by being a server (`type = "server"`): it gets
