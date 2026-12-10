@@ -25,6 +25,11 @@
 #     Cloudflare and nothing believes a header Traefik would have replaced;
 #   - each value the owner has to give is required on its own, and a host that has not imported
 #     the Orakel module gets an assertion instead of a missing-option error;
+#   - with `valuesInEnvironmentFile` the Turnstile site keys and the allow-lists are no longer
+#     demanded in Nix and are passed on only when set (an empty one is not set, so the
+#     environment file is the only source), and the backend then refuses to start without an
+#     allow-list exactly while it is closed: staging always, production until it is open; with the
+#     switch off the old demands stand and the backend gets no such guard;
 #   - the staging instance is built from the staging input, production from the production one,
 #     and no host that leaves the module off ever reads either input.
 #
@@ -58,16 +63,19 @@ let
       };
     };
   };
-  # Stand-ins for what only the owner can give.
-  ownerValues = {
+  # Stand-ins for what only the owner can give: the mail account, which stays a Nix value, and
+  # the Turnstile site keys and allow-lists, which the vault's env field may hold instead.
+  smtpValues = {
+    hosting.orakel.smtp = {
+      host = "smtp.example.org";
+      port = 587;
+      user = "noreply@example.org";
+      fromName = "Example";
+      fromEmail = "noreply@example.org";
+    };
+  };
+  siteValues = {
     hosting.orakel = {
-      smtp = {
-        host = "smtp.example.org";
-        port = 587;
-        user = "noreply@example.org";
-        fromName = "Example";
-        fromEmail = "noreply@example.org";
-      };
       production = {
         turnstileSiteKey = "1x00000000000000000000AA";
         emailAllowlist = [ "tester@example.org" ];
@@ -78,6 +86,7 @@ let
       };
     };
   };
+  ownerValues = lib.recursiveUpdate smtpValues siteValues;
   enabled = {
     hosting.orakel.enable = true;
   };
@@ -99,6 +108,25 @@ let
       enabled
       m
     ];
+  # The values in the environment file: the mail account in Nix, nothing else, the switch on.
+  switched = {
+    hosting.orakel.valuesInEnvironmentFile = true;
+  };
+  inEnv =
+    m:
+    extend [
+      wiring
+      smtpValues
+      enabled
+      switched
+      m
+    ];
+  # The same host with the switch off (its default) and no Turnstile keys or allow-lists in Nix.
+  notInEnv = extend [
+    wiring
+    smtpValues
+    enabled
+  ];
 
   # ---- the relations -----------------------------------------------------------------------
   instances =
@@ -206,6 +234,16 @@ let
   # The scheduler runs exactly when nothing limits the mail to a list.
   closedOrOpen =
     c: lib.all (i: i.cfg.schedulerEnabled == (i.cfg.emailAllowlist == [ ])) (instances c);
+  # The backend refuses to start without an allow-list exactly while it is closed.
+  guardWhileClosed =
+    c: lib.all (i: i.cfg.emailAllowlistRequired == !i.cfg.schedulerEnabled) (instances c);
+  # What the units are told: a variable is there when Nix set it, and absent when it did not.
+  unitEnv = c: i: c.systemd.services."${i.prefix}-backend".environment;
+  setsNone =
+    c:
+    lib.all (i: !((unitEnv c i) ? EMAIL_ALLOWLIST || (unitEnv c i) ? TURNSTILE_SITE_KEY)) (instances c);
+  # The guard is in the backend's start script, so a guarded unit starts another script.
+  startOf = c: unit: c.systemd.services.${unit}.serviceConfig.ExecStart;
   stagingClosed =
     c:
     let
@@ -252,6 +290,12 @@ let
   unlistedProxies = plus { hosting.orakel.trustedProxies = lib.mkForce [ "loopback" ]; };
   traefikTrustsNobody = plus { hosting.traefik.public.trustedForwarders = lib.mkForce [ ]; };
   sameDomain = plus { hosting.orakel.staging.domain = "hetorakeltheater.nl"; };
+  openInEnv = inEnv { hosting.orakel.production.open = true; };
+  guardDroppedWhileClosed = inEnv { services.orakel.emailAllowlistRequired = lib.mkForce false; };
+  guardOnWhileOpen = inEnv {
+    hosting.orakel.production.open = true;
+    services.orakel.emailAllowlistRequired = lib.mkForce true;
+  };
 
   withoutValue = path: plus (lib.setAttrByPath path (lib.mkForce null));
   ownerOptions = [
@@ -454,6 +498,95 @@ assert passes (plus {
   hosting.orakel.production.emailAllowlist = lib.mkForce [ ];
 });
 assert !(passes sameDomain);
+
+# the values in the environment file: none of the four is demanded in Nix, the mail account
+# still is, and with the switch off (the default) the four are demanded as before
+assert !on.hosting.orakel.valuesInEnvironmentFile;
+assert (inEnv { }).hosting.orakel.valuesInEnvironmentFile;
+assert passes (inEnv { });
+assert ok (inEnv { }).system.build.toplevel.drvPath;
+assert !(passes notInEnv);
+assert !(ok notInEnv.system.build.toplevel.drvPath);
+assert lib.all (path: !(passes (inEnv (lib.setAttrByPath path (lib.mkForce null))))) [
+  [
+    "hosting"
+    "orakel"
+    "smtp"
+    "host"
+  ]
+  [
+    "hosting"
+    "orakel"
+    "smtp"
+    "user"
+  ]
+  [
+    "hosting"
+    "orakel"
+    "smtp"
+    "fromEmail"
+  ]
+];
+# without them in Nix nothing is set for either instance, neither the options handed to the
+# module nor the variables of the units, so the environment file is the only source; with them
+# in Nix both are set (the twins)
+assert
+  let
+    c = inEnv { };
+    st = c.services.orakel.instances.staging;
+  in
+  c.services.orakel.turnstileSiteKey == null
+  && st.turnstileSiteKey == null
+  && c.services.orakel.emailAllowlist == [ ]
+  && st.emailAllowlist == [ ];
+assert setsNone (inEnv { });
+assert !(setsNone on);
+assert !(setsNone (inEnv siteValues));
+# an empty string is not set either; a value that is set reaches the module, and the environment
+# file winning over it is why both together are allowed
+assert
+  let
+    c = inEnv {
+      hosting.orakel.production.turnstileSiteKey = "";
+      hosting.orakel.staging.turnstileSiteKey = "";
+    };
+  in
+  c.services.orakel.turnstileSiteKey == null
+  && c.services.orakel.instances.staging.turnstileSiteKey == null
+  && setsNone c;
+assert
+  let
+    c = inEnv siteValues;
+  in
+  passes c
+  && c.services.orakel.turnstileSiteKey == "1x00000000000000000000AA"
+  && c.services.orakel.emailAllowlist == [ "tester@example.org" ]
+  && c.services.orakel.instances.staging.emailAllowlist == [ "tester@example.org" ];
+# the guard: staging always and production until it is open; none without the switch
+assert guardWhileClosed (inEnv { });
+assert (inEnv { }).services.orakel.emailAllowlistRequired;
+assert (inEnv { }).services.orakel.instances.staging.emailAllowlistRequired;
+assert passes openInEnv;
+assert guardWhileClosed openInEnv;
+assert !openInEnv.services.orakel.emailAllowlistRequired;
+assert openInEnv.services.orakel.instances.staging.emailAllowlistRequired;
+assert !(guardWhileClosed on);
+assert !(guardWhileClosed notInEnv);
+assert !on.services.orakel.emailAllowlistRequired;
+assert !on.services.orakel.instances.staging.emailAllowlistRequired;
+assert !(guardWhileClosed guardDroppedWhileClosed);
+assert !(guardWhileClosed guardOnWhileOpen);
+# the guard reaches the backend's start script, and only where it is required
+assert startOf (inEnv { }) "orakel-backend" != startOf on "orakel-backend";
+assert startOf (inEnv { }) "orakel-staging-backend" != startOf on "orakel-staging-backend";
+assert startOf openInEnv "orakel-backend" == startOf on "orakel-backend";
+assert startOf openInEnv "orakel-staging-backend" != startOf on "orakel-staging-backend";
+# opening production leaves staging closed, and drops the allow-list Nix would have given
+assert openInEnv.services.orakel.schedulerEnabled;
+assert !openInEnv.services.orakel.instances.staging.schedulerEnabled;
+assert
+  (inEnv (lib.recursiveUpdate siteValues { hosting.orakel.production.open = true; }))
+  .services.orakel.emailAllowlist == [ ];
 
 # a different production name moves everything that carries it, and staging's follows it
 assert

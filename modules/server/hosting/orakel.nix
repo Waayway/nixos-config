@@ -11,10 +11,15 @@
 #
 # The options, beyond `enable`:
 #   - `production.domain`, `staging.domain`: the two public names (Cloudflare proxies both);
-#   - `production.open`: false (the default) keeps the scheduler off and mail limited to
-#     `production.emailAllowlist`; flipping it to true is the one edit that opens the site;
+#   - `production.open`: false (the default) keeps the scheduler off and mail limited to an
+#     allow-list; flipping it to true is the one edit that opens the site;
 #   - `smtp.*`, `<instance>.turnstileSiteKey`, `<instance>.emailAllowlist`: values only the
 #     owner can give, no defaults; evaluation stops until they are set;
+#   - `valuesInEnvironmentFile`: the owner keeps the Turnstile site keys and the allow-lists as
+#     lines of the `env` field of the vault items instead. Nix cannot read them, so evaluation no
+#     longer asks for them, they are passed on only when set, and the backend refuses to start
+#     without an allow-list (`emailAllowlistRequired`) for staging always and for production
+#     while it is not open;
 #   - `trustedProxies`: what both instances believe as forwarding proxies, by default
 #     loopback plus whatever `hosting.traefik.public.trustedForwarders` trusts (one list).
 #
@@ -36,7 +41,9 @@ let
   vault = {
     production = {
       item = "orakel-production";
-      env = "env"; # SECRET_KEY, SMTP_PASSWORD, TURNSTILE_SECRET as KEY=VALUE lines
+      # KEY=VALUE lines: SECRET_KEY, SMTP_PASSWORD, TURNSTILE_SECRET and, with
+      # `valuesInEnvironmentFile`, TURNSTILE_SITE_KEY and EMAIL_ALLOWLIST
+      env = "env";
       mollieApiKey = "mollie-api-key";
       revalidateSecret = "revalidate-secret";
     };
@@ -120,19 +127,47 @@ let
         imageHost = siteUrl;
       };
 
-  # The owner's values that the application refuses to start production without.
+  inEnv = cfg.valuesInEnvironmentFile;
+
+  # The owner's values that the application refuses to start production without. The Turnstile
+  # site keys are among them unless they are lines of the environment file.
   missing =
     lib.optional (cfg.smtp.host == null) "hosting.orakel.smtp.host"
     ++ lib.optional (cfg.smtp.user == null) "hosting.orakel.smtp.user"
     ++ lib.optional (cfg.smtp.fromEmail == null) "hosting.orakel.smtp.fromEmail"
-    ++ lib.optional (
-      cfg.production.turnstileSiteKey == null
-    ) "hosting.orakel.production.turnstileSiteKey"
-    ++ lib.optional (cfg.staging.turnstileSiteKey == null) "hosting.orakel.staging.turnstileSiteKey";
+    ++ lib.optionals (!inEnv) (
+      lib.optional (cfg.production.turnstileSiteKey == null) "hosting.orakel.production.turnstileSiteKey"
+      ++ lib.optional (cfg.staging.turnstileSiteKey == null) "hosting.orakel.staging.turnstileSiteKey"
+    );
+
+  # What goes to the module. With the values in the environment file, an empty string is not
+  # set either (the module sets a variable only for a non-null key, and the file wins over it
+  # anyway); without, the value goes as it is.
+  siteKey = v: if inEnv && v == "" then null else v;
 in
 lib.optionalAttrs hostPlatform.isLinux {
   options.hosting.orakel = {
     enable = lib.mkEnableOption "Orakel Theater, production and staging, behind this host's public Traefik";
+
+    valuesInEnvironmentFile = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        The Turnstile site keys and the e-mail allow-lists are lines of the `env` field of the
+        vault items (`TURNSTILE_SITE_KEY`, `EMAIL_ALLOWLIST`), not Nix values; Nix cannot read
+        that file. true: evaluation no longer demands `<instance>.turnstileSiteKey` and
+        `<instance>.emailAllowlist` (the mail account stays a Nix value and is still demanded);
+        they are handed to the Orakel module only when set (null, an empty string or an empty
+        list is not set, and then the file is the only source); and the backend refuses to start
+        when `EMAIL_ALLOWLIST` is empty once the file is loaded (`emailAllowlistRequired`), for
+        staging always and for production while `production.open` is false. A site that is not
+        open therefore never mails real visitors, whatever the file holds. A value set in Nix
+        as well is allowed; the line in the file wins over it. An open production needs no
+        allow-list and is not guarded, but a line `EMAIL_ALLOWLIST=` with addresses in the
+        file still limits its mail: remove or empty that line when opening the site.
+        false (the default): the four values are demanded in Nix, and the backend gets no guard.
+      '';
+    };
 
     production = {
       domain = lib.mkOption {
@@ -145,19 +180,29 @@ lib.optionalAttrs hostPlatform.isLinux {
         default = false;
         description = ''
           Whether the owner has opened the site. false: the scheduler is off and the site mails
-          only `emailAllowlist`. true: the scheduler runs and the allow-list is dropped. The
-          one edit that makes production behave like production.
+          only an allow-list (`emailAllowlist`, or the `EMAIL_ALLOWLIST` line of the env file with
+          `valuesInEnvironmentFile`, where the backend then refuses to start without one). true:
+          the scheduler runs and the allow-list of Nix is dropped. The one edit that makes
+          production behave like production.
         '';
       };
       emailAllowlist = lib.mkOption {
         type = lib.types.listOf lib.types.str;
         default = [ ];
-        description = "Addresses production may mail while it is not `open`. Needed (non-empty) until then.";
+        description = ''
+          Addresses production may mail while it is not `open`. Needed (non-empty) until then,
+          unless `valuesInEnvironmentFile`: then it may stay empty and the `EMAIL_ALLOWLIST` line
+          of the env file is the list (and wins when both exist).
+        '';
       };
       turnstileSiteKey = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;
-        description = "TURNSTILE_SITE_KEY for the production hostname. The owner's value; no default.";
+        description = ''
+          TURNSTILE_SITE_KEY for the production hostname. The owner's value; no default. With
+          `valuesInEnvironmentFile` it may stay null: the line in the env file is then the only
+          source (and wins when both exist).
+        '';
       };
     };
 
@@ -171,12 +216,21 @@ lib.optionalAttrs hostPlatform.isLinux {
       emailAllowlist = lib.mkOption {
         type = lib.types.listOf lib.types.str;
         default = [ ];
-        description = "Addresses staging may mail. Always needed (non-empty): staging must never mail real visitors.";
+        description = ''
+          Addresses staging may mail. Always needed (non-empty): staging must never mail real
+          visitors. With `valuesInEnvironmentFile` it may stay empty and the `EMAIL_ALLOWLIST`
+          line of the env file is the list (and wins when both exist); the backend refuses to
+          start without one.
+        '';
       };
       turnstileSiteKey = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;
-        description = "TURNSTILE_SITE_KEY for the staging hostname. The owner's value; no default.";
+        description = ''
+          TURNSTILE_SITE_KEY for the staging hostname. The owner's value; no default. With
+          `valuesInEnvironmentFile` it may stay null: the line in the env file is then the only
+          source (and wins when both exist).
+        '';
       };
     };
 
@@ -242,12 +296,12 @@ lib.optionalAttrs hostPlatform.isLinux {
             '';
           }
           {
-            assertion = cfg.staging.emailAllowlist != [ ];
-            message = "hosting.orakel.staging.emailAllowlist must not be empty: staging must never mail real visitors (a list only the owner can give).";
+            assertion = inEnv || cfg.staging.emailAllowlist != [ ];
+            message = "hosting.orakel.staging.emailAllowlist must not be empty: staging must never mail real visitors (a list only the owner can give; or set hosting.orakel.valuesInEnvironmentFile and put EMAIL_ALLOWLIST in the env field of the vault item).";
           }
           {
-            assertion = cfg.production.open || cfg.production.emailAllowlist != [ ];
-            message = "hosting.orakel.production.emailAllowlist must not be empty while production is not open: until then it may mail only that list (a list only the owner can give).";
+            assertion = inEnv || cfg.production.open || cfg.production.emailAllowlist != [ ];
+            message = "hosting.orakel.production.emailAllowlist must not be empty while production is not open: until then it may mail only that list (a list only the owner can give; or set hosting.orakel.valuesInEnvironmentFile and put EMAIL_ALLOWLIST in the env field of the vault item).";
           }
           {
             assertion = cfg.production.domain != cfg.staging.domain;
@@ -308,9 +362,12 @@ lib.optionalAttrs hostPlatform.isLinux {
           # Off until the owner opens the site, and then only the cut-over steps turn it on.
           schedulerEnabled = cfg.production.open;
           emailAllowlist = lib.optionals (!cfg.production.open) cfg.production.emailAllowlist;
+          # With the allow-list in the env file the backend must not start while the site is
+          # closed and the file has none; an open site is not limited and not guarded.
+          emailAllowlistRequired = lib.mkIf (inEnv && !cfg.production.open) true;
           trustedProxies = cfg.trustedProxies;
           smtp = cfg.smtp;
-          turnstileSiteKey = cfg.production.turnstileSiteKey;
+          turnstileSiteKey = siteKey cfg.production.turnstileSiteKey;
 
           instances.staging = {
             enable = true;
@@ -327,9 +384,11 @@ lib.optionalAttrs hostPlatform.isLinux {
             revalidate.secretFile = secretPaths.orakelStagingRevalidate;
             schedulerEnabled = false;
             emailAllowlist = cfg.staging.emailAllowlist;
+            # Staging never mails real visitors: it does not start without an allow-list.
+            emailAllowlistRequired = lib.mkIf inEnv true;
             trustedProxies = cfg.trustedProxies;
             smtp = cfg.smtp;
-            turnstileSiteKey = cfg.staging.turnstileSiteKey;
+            turnstileSiteKey = siteKey cfg.staging.turnstileSiteKey;
           };
         };
       })
