@@ -238,6 +238,15 @@ lib.optionalAttrs hostPlatform.isLinux {
         DISCORD_AUTO_THREAD = "false";
         # Claude Code updates come with `nix flake update`.
         DISABLE_AUTOUPDATER = "1";
+        # Hermes's OpenAI-compatible API server, for voice front ends that run on Thijs's
+        # own machines (hermes-live-voice, docs/agent.md "Voice from a Mac"). Loopback
+        # only, spelled out so a default change upstream can't widen it: it gives full
+        # access to the toolset, terminal included, so a client reaches it through an
+        # SSH tunnel (Tailscale SSH), never a firewall hole. API_SERVER_KEY comes from
+        # opnix (secrets.nix) and is never a Nix value.
+        API_SERVER_ENABLED = "true";
+        API_SERVER_HOST = "127.0.0.1";
+        API_SERVER_PORT = "8642";
       };
 
       # Claude Code (Thijs's Claude plan, logged in by hand) and Codex for the bundled

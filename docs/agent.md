@@ -246,6 +246,31 @@ a reconnect after `/voice on` populated a different instance's enabled-chats set
 can pin down. **Remove this whole block once that live trace identifies the real
 cause and a real fix lands** — it is diagnostics only, not a fix.
 
+### Voice from a Mac (Hermes API server)
+
+Hermes's OpenAI-compatible API server runs inside the gateway on `127.0.0.1:8642`
+(`API_SERVER_*` in `hermes.nix`), so a voice front end on one of Thijs's own machines
+(for local speech, [hermes-live-voice](https://github.com/bielcarpi/hermes-live-voice)
+with `--provider local`) can hand work to this agent. The API server gives full access
+to the toolset, terminal included, so it is **loopback only**: no firewall rule, no
+route. A client reaches it through an SSH tunnel over Tailscale SSH:
+
+```sh
+ssh -N -L 8642:127.0.0.1:8642 iris@iris   # then HERMES_BASE_URL=http://127.0.0.1:8642
+```
+
+The bearer token is the 1Password item `iris-api-server` (field `credential`; see Secrets
+below). Create it where `op` is signed in, without printing it:
+
+```sh
+op --account KVKXJLIAFVBK5GYLWVS37CJCTE item create --vault Homelab --category "API Credential" \
+  --title iris-api-server "credential=$(openssl rand -hex 32)" >/dev/null
+```
+
+The same token goes into the client's `HERMES_AGENT_API_SERVER_KEY`. Without the item
+the render skips `API_SERVER_KEY` and Hermes leaves the API server off (the rest of the
+agent starts normally). Rotate by editing the item; opnix restarts both units.
+
 ## Claude coding workers (ACP, no tmux)
 
 Iris installs `acpx` 0.22.0 (pinned npm tarball and runtime dependency lock in
@@ -333,6 +358,7 @@ itself; it only lets the keyring unlock without a PAM login. To reset the login,
 | `Iris Discord Bot Token` | `credential` | `DISCORD_BOT_TOKEN` |
 | `iris-grafana` | `token` | Grafana service account `iris` (Viewer) for `mcp-grafana` |
 | `iris-dashboard` | `password`, `secret` | dashboard password (user `thijs`), session key: letters and digits only (the render refuses quotes, backslashes, spaces) |
+| `iris-api-server` | `credential` | `API_SERVER_KEY`, bearer token of Hermes's API server (loopback only, see "Voice from a Mac"). Optional: without it the API server stays off. A long random string of letters and digits |
 
 Upstream copies `environmentFiles` into `.env` at activation, before opnix has
 fetched. So the secrets go in another way: a root `ExecStartPre` writes

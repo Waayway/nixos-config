@@ -313,4 +313,21 @@ assert lib.all
     "hermes-agent"
     "hermes-backend"
   ];
+# the API server (voice front ends on Thijs's machines, docs/agent.md): on only when it
+# stays on loopback and out of every firewall rule, its key never a Nix value, and a
+# missing key item can't stop the agent (optional, not need)
+assert
+  h.environment.API_SERVER_ENABLED == "true"
+  ->
+    lib.hasPrefix "127." h.environment.API_SERVER_HOST
+    && !(h.environment ? API_SERVER_KEY)
+    && !(lib.elem (lib.toInt h.environment.API_SERVER_PORT) iris.networking.firewall.allowedTCPPorts)
+    && !(lib.elem (lib.toInt h.environment.API_SERVER_PORT) (
+      iris.networking.firewall.interfaces.ens18.allowedTCPPorts or [ ]
+    ))
+    && !(lib.hasInfix h.environment.API_SERVER_PORT iris.networking.firewall.extraCommands)
+    && lib.hasInfix "optional API_SERVER_KEY " render
+    && !(lib.hasInfix "need API_SERVER_KEY " render)
+    && secrets.irisApiServer.owner == "hermes"
+    && secrets.irisApiServer.mode == "0400";
 pkgs.runCommand "agent" { } "touch $out"

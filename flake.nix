@@ -34,7 +34,7 @@
     # Hermes Agent (Nous Research) and its NixOS module, on iris (modules/server/agent/).
     # Its own nixpkgs (nixos-unstable), not ours: its pinned pnpm/node don't build
     # against 26.05, and on its own pin they come from cache.nixos.org.
-    hermes-agent.url = "github:NousResearch/hermes-agent";
+    hermes-agent.url = "github:NousResearch/hermes-agent/v1.0.5";
 
     nixvim.url = "github:Waayway/nvim-config/nixvim";
 

@@ -47,6 +47,15 @@ let
       esac
       printf '%s=%s\n' "$1" "$v"
     }
+    # `optional NAME file`: the same line when the secret exists, a warning and no line
+    # when it doesn't, so a feature's missing 1Password item can't stop the agent.
+    optional() {
+      if [ -s "$2" ]; then
+        need "$1" "$2"
+      else
+        echo "hermes-secrets-env: $1: $2 is missing or empty, skipping" >&2
+      fi
+    }
     mkdir -p /run/hermes-secrets
     tmp=$(mktemp /run/hermes-secrets/env.XXXXXX)
     {
@@ -56,6 +65,9 @@ let
       need HERMES_DASHBOARD_BASIC_AUTH_SECRET ${secretPaths.irisDashboardSecret}
       # Gemini STT plugin (hermes.nix settings.stt); the only paid-per-use key on iris.
       need GEMINI_API_KEY ${secretPaths.irisGemini}
+      # Bearer token of the API server (hermes.nix, API_SERVER_*). Optional: without the
+      # item the API server stays off and everything else starts as before.
+      optional API_SERVER_KEY ${secretPaths.irisApiServer}
     } > "$tmp"
     chown hermes:hermes "$tmp"
     mv "$tmp" ${envFile}
@@ -84,6 +96,8 @@ lib.optionalAttrs hostPlatform.isLinux {
       # Gemini API key for the gemini-stt plugin (settings.stt). The only pay-per-use
       # key on iris on purpose — every other provider is a plan OAuth login.
       irisGemini = secret "op://Homelab/iris-gemini/credential";
+      # Bearer token for Hermes's API server (loopback; reached through an SSH tunnel).
+      irisApiServer = secret "op://Homelab/iris-api-server/credential";
     };
 
     systemd.services = lib.genAttrs units (_: {
