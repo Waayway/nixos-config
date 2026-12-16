@@ -376,7 +376,7 @@ lib.optionalAttrs hostPlatform.isLinux {
             import hermes_cli.plugins_manifest as _pm
 
             if _pm.running_hermes_version() == "0.0.0":
-                _pm.running_hermes_version = lambda: "0.23.0"
+                _pm.running_hermes_version = lambda: "1.0.5"
         except Exception:
             pass
 
